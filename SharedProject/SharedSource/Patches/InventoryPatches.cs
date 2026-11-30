@@ -1,5 +1,6 @@
 using Barotrauma;
 using HarmonyLib;
+using System.Linq;
 using System.Reflection;
 
 namespace ItemIOFramework;
@@ -19,11 +20,17 @@ internal static class InventoryPatches
         public sealed class Context
         {
             public readonly ConditionStorage Target;
+            public readonly Inventory Inventory;
+            public readonly int SlotIndex;
+            public readonly Item Item;
             public readonly Character? User;
 
-            public Context(ConditionStorage target, Character? user)
+            public Context(ConditionStorage target, Inventory inventory, int slotIndex, Item item, Character? user)
             {
                 Target = target;
+                Inventory = inventory;
+                SlotIndex = slotIndex;
+                Item = item;
                 User = user;
             }
         }
@@ -32,20 +39,22 @@ internal static class InventoryPatches
             AccessTools.Method(typeof(Inventory), "PutItem",
                 new[] { typeof(Item), typeof(int), typeof(Character), typeof(bool), typeof(bool), typeof(bool) });
 
-        public static bool Prefix(Inventory __instance, Character? user, int i, out Context? __state)
+        public static bool Prefix(Inventory __instance, Character? user, int i, Item item, out Context? __state)
         {
             __state = null;
+            if (!ConditionStorageAbsorbedItems.CanPutOnServer(item)) { return false; }
+
             ConditionStorage? target = ConditionStorage.GetFromInventory(__instance);
             if (target != null && i == target.slotIndex)
             {
-                __state = new Context(target, user);
+                __state = new Context(target, __instance, i, item, user);
             }
             return true;
         }
 
         public static void Postfix(Context? __state)
         {
-            if (__state != null)
+            if (__state != null && __state.Inventory.GetItemsAt(__state.SlotIndex).Contains(__state.Item))
             {
                 __state.Target.OnPutItemDone(__state.User);
             }
@@ -58,43 +67,72 @@ internal static class InventoryPatches
     [HarmonyPatch]
     internal static class RemoveItemPatch
     {
+        public sealed class Context
+        {
+            public readonly ConditionStorage Target;
+            public readonly Item Item;
+
+            public Context(ConditionStorage target, Item item)
+            {
+                Target = target;
+                Item = item;
+            }
+        }
+
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Inventory), "RemoveItem", new[] { typeof(Item) });
 
-        public static bool Prefix(Inventory __instance, out ConditionStorage? __state, Item item)
+        public static bool Prefix(Inventory __instance, out Context? __state, Item item)
         {
             __state = null;
-            // 潜艇正在卸载，或者物品是因为溢出而被移除时，不要生成替代物品。
+            // 潜艇正在卸载时不要生成替代物品。
             if (!Submarine.Unloading)
             {
                 ConditionStorage? target = ConditionStorage.GetFromInventory(__instance);
-                if (target != null)
+                if (target != null && target.SlotContains(item))
                 {
-                    if (target.SlotContains(item))
+                    if (target.TryConsumeInternalRemoval(item))
                     {
-                        if (target.flag_remove_no_spawn)
-                        {
-                            target.flag_remove_no_spawn = false;
-                        }
-                        else
-                        {
-                            target.QualityStacked = item.Quality;
-                            target.ConditionStacked = item.Condition;
-                            target.itemType = item.Prefab;
-                            __state = target;
-                        }
+                        return true;
                     }
+
+                    target.QualityStacked = item.Quality;
+                    target.ConditionStacked = item.Condition;
+                    target.itemType = item.Prefab;
+                    __state = new Context(target, item);
                 }
             }
             return true;
         }
 
-        public static void Postfix(ConditionStorage? __state)
+        public static void Postfix(Context? __state)
         {
-            if (__state != null)
+            if (__state != null && !__state.Target.SlotContains(__state.Item))
             {
-                __state.OnRemoveItemDone();
+                __state.Target.OnRemoveItemDone();
             }
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class TryPutItemPatch
+    {
+        private static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(Inventory), "TryPutItem",
+                new[]
+                {
+                    typeof(Item), typeof(int), typeof(bool), typeof(bool), typeof(Character),
+                    typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool)
+                });
+
+        public static bool Prefix(Item item, ref bool __result)
+        {
+            if (!ConditionStorageAbsorbedItems.CanPutOnServer(item))
+            {
+                __result = false;
+                return false;
+            }
+            return true;
         }
     }
 

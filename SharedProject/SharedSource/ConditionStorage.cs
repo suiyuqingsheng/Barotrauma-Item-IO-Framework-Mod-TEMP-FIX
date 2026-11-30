@@ -91,10 +91,8 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
     /// </summary>
     private bool invalidSlotIndexReported;
 
-    /// <summary>
-    /// 组件正在移除物品时置位，避免移除后立刻又生成一个替代物品。
-    /// </summary>
-    public bool flag_remove_no_spawn;
+    private readonly HashSet<Item> internalRemovals = new();
+    private bool countSyncPending;
 
     public ConditionStorage(Item item, ContentXElement element) : base(item, element) { }
 
@@ -126,6 +124,7 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
     public void SyncItemCount()
     {
         CreateSyncItemCountEvent();
+        countSyncPending = false;
     }
 
     partial void CreateSyncItemCountEvent();
@@ -133,27 +132,33 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
     public override void Update(float deltaTime, Camera cam)
     {
         base.Update(deltaTime, cam);
-        SyncItemCount();
+        if (countSyncPending)
+        {
+            SyncItemCount();
+        }
+        UpdateProjectSpecific(deltaTime);
         IsActive = false;
     }
 
+    partial void UpdateProjectSpecific(float deltaTime);
+
     private void SetItemCount(int value, bool is_network_event = false)
     {
+        if (value == _currentItemCount) { return; }
+
         if (is_network_event || GameMain.NetworkMember == null || GameMain.NetworkMember.IsServer)
         // 权威数量。如果是服务端，之后还需要把它发给客户端。
         {
-            if (value != _currentItemCount)
+            if (GameMain.NetworkMember == null || GameMain.NetworkMember.IsServer)
             {
-                OnCountActualChanged();
+                countSyncPending = true;
             }
+            OnCountActualChanged();
         }
         // 预测数量，之后会被服务端的值重置。
         else
         {
-            if (value != _currentItemCount)
-            {
-                OnCountPredictionChanged();
-            }
+            OnCountPredictionChanged();
         }
         _currentItemCount = value;
         IsActive = true;
@@ -161,6 +166,7 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
 
     partial void OnCountActualChanged();
     partial void OnCountPredictionChanged();
+    partial void OnItemAbsorbed(Item item);
 
     /// <summary>
     /// 容器槽位中保持可见的物品数量。其余的物品只计数，不实际显示。
@@ -234,10 +240,13 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
         return false;
     }
 
+    public void MarkInternalRemoval(Item item) => internalRemovals.Add(item);
+
+    public bool TryConsumeInternalRemoval(Item item) => internalRemovals.Remove(item);
+
     public void OnPutItemDone(Character? user)
     {
-        // 处理过程中槽位会被修改，所以先复制一份再遍历
-        IReadOnlyList<Item> targetSlotItems = GetSlotItems().ToArray();
+        IReadOnlyList<Item> targetSlotItems = GetSlotItems();
         if (targetSlotItems.Count == 0) { return; }
 
         Item targetSlotItem = targetSlotItems[0];
@@ -250,24 +259,22 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
         ItemInventory? inventory = itemInventory;
         ItemContainer? container = itemContainer;
         ItemPrefab prefab = targetSlotItem.Prefab;
-        if (inventory == null || container == null) { return; }
+        if (inventory == null || container == null || Entity.Spawner == null) { return; }
 
         int preserve = SlotPreserveCount(prefab, inventory, container, slotIndex);
-        for (int i = 0; i < targetSlotItems.Count && !IsStackFull; i++)
+        StorePlan plan = ConditionStorageState.PlanStore(currentItemCount, maxItemCount, targetSlotItems.Count, preserve);
+        for (int i = 0; i < plan.AbsorbCount; i++)
         {
-            if (preserve > 0)
+            Item item = targetSlotItems[preserve];
+            if (GameMain.NetworkMember is { IsServer: true })
             {
-                preserve--;
+                ConditionStorageAbsorbedItems.Mark(item);
             }
-            else if (Entity.Spawner != null)
-            {
-                // 客户端无法销毁物品，只有单人游戏需要在这里销毁
-                Entity.Spawner.AddItemToRemoveQueue(targetSlotItems[i]);
-                SetItemCount(currentItemCount + 1);
-                flag_remove_no_spawn = true;
-                inventory.RemoveItem(targetSlotItems[i]);
-                break;
-            }
+            Entity.Spawner.AddItemToRemoveQueue(item);
+            SetItemCount(currentItemCount + 1);
+            OnItemAbsorbed(item);
+            MarkInternalRemoval(item);
+            inventory.RemoveItem(item);
         }
     }
 
@@ -278,19 +285,15 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
         ItemInventory? inventory = itemInventory;
         ItemContainer? container = itemContainer;
         ItemPrefab? prefab = itemType;
-        if (prefab == null || inventory == null || container == null) { return; }
+        if (prefab == null || inventory == null || container == null || Entity.Spawner == null) { return; }
 
         int preserve = SlotPreserveCount(prefab, inventory, container, slotIndex);
-        int spawn_count = preserve - targetSlotItems.Count;
-        int can_spawn = Math.Min(spawn_count, currentItemCount);
+        TakePlan plan = ConditionStorageState.PlanTake(currentItemCount, targetSlotItems.Count, preserve);
+        if (plan.SpawnCount == 0) { return; }
 
-        // 其余的可能会进入生成队列，所以这里只生成一个
-        if (can_spawn > 0 && Entity.Spawner != null)
-        {
-            SetItemCount(currentItemCount - 1);
+        SetItemCount(plan.NewCount);
 
-            float? condition = float.IsNaN(ConditionStacked) ? null : ConditionStacked;
-            Entity.Spawner.AddItemToSpawnQueue(prefab, inventory, condition, QualityStacked, spawnIfInventoryFull: true);
-        }
+        float? condition = float.IsNaN(ConditionStacked) ? null : ConditionStacked;
+        Entity.Spawner.AddItemToSpawnQueue(prefab, inventory, condition, QualityStacked, spawnIfInventoryFull: true);
     }
 }

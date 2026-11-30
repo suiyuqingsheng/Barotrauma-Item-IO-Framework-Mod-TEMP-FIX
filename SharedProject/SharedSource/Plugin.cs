@@ -10,6 +10,7 @@ public partial class Plugin : IBarotraumaPlugin
     private static IItemComponentRegistrar? itemComponentRegistrar;
     private static IHarmonyProvider? harmonyProvider;
     private static ISimpleHookService? hookService;
+    private static IGameNetwork? gameNetwork;
 
     /// <summary>
     /// 插件的调试控制台。
@@ -31,6 +32,11 @@ public partial class Plugin : IBarotraumaPlugin
     /// 用于注册游戏在特定时机调用的回调。钩子会在插件卸载时自动移除。
     /// </summary>
     public static ISimpleHookService HookService => hookService ??= PluginServiceProvider.GetService<ISimpleHookService>();
+
+    /// <summary>
+    /// 提供插件自定义网络消息的发送与注册能力。
+    /// </summary>
+    public static IGameNetwork GameNetwork => gameNetwork ??= PluginServiceProvider.GetService<IGameNetwork>();
 
     public void Init()
     {
