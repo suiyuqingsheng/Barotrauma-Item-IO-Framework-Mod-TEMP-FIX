@@ -26,6 +26,8 @@ var tests = new (string Name, Action Run)[]
     ("server processes sixty-four items with one sync", ServerHandlesLargeBatch),
     ("taking one representative spends one stacked item", TakeRepresentativeUsesPlan),
     ("client batches absorbed item ids until update", ClientBatchesAbsorbedItemIds),
+    ("server batch stores twenty items from seven representatives", ServerBatchStoresTwenty),
+    ("server reports five non-interactable rejections", ServerReportsPartialRejection),
     ("server processes a store batch with one inventory sync", ServerProcessesStoreBatch),
     ("server ignores a repeated store operation id", ServerIgnoresRepeatedOperation),
     ("client sends the absorbed item id", ClientSendsAbsorbedItemId),
@@ -313,7 +315,9 @@ static void ServerHandlesLargeBatch()
     ConditionStorageNetworkServer.HandleStoreBatch(
         new StoreBatchRequest(1, 1, ids.ToImmutable()), client);
 
-    Assert.Equal(65, target.Items.Count);
+    Assert.Equal(7, target.Items.Count);
+    Assert.Equal(58, storage.currentItemCount);
+    Assert.Equal(65, ConditionStorageState.GetTotalCount(storage.currentItemCount, target.Items.Count));
     Assert.Equal(0, source.Items.Count);
     Assert.Equal(1, target.NetworkEventCount);
     Assert.Equal(1, source.NetworkEventCount);
@@ -358,6 +362,68 @@ static void ClientBatchesAbsorbedItemIds()
     Assert.Equal(2, data.ItemIds.Length);
     Assert.Equal((ushort)2, data.ItemIds[0]);
     Assert.Equal((ushort)3, data.ItemIds[1]);
+}
+
+static void ServerBatchStoresTwenty()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    var storage = CreateStorage();
+    var target = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+    var source = new Inventory();
+    var character = new Character();
+    character.AccessibleInventories.Add(target);
+    character.AccessibleInventories.Add(source);
+    var ids = ImmutableArray.CreateBuilder<ushort>();
+    for (ushort id = 100; id < 120; id++)
+    {
+        var item = CreateItem(storage, id);
+        source.Items.Add(item);
+        item.ParentInventory = source;
+        character.InteractableItems.Add(item);
+        ids.Add(id);
+    }
+    var client = new Client { Character = character };
+
+    ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids.ToImmutable()), client);
+
+    Assert.Equal(30, storage.currentItemCount);
+    Assert.Equal(7, target.Items.Count);
+    Assert.Equal(0, source.Items.Count);
+    Assert.Equal(1, storage.SyncEventCount);
+}
+
+static void ServerReportsPartialRejection()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    Plugin.DebugConsole.Warnings.Clear();
+    var storage = CreateStorage();
+    var target = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+    var source = new Inventory();
+    var character = new Character();
+    character.AccessibleInventories.Add(target);
+    character.AccessibleInventories.Add(source);
+    var ids = ImmutableArray.CreateBuilder<ushort>();
+    for (ushort id = 100; id < 120; id++)
+    {
+        var item = CreateItem(storage, id);
+        source.Items.Add(item);
+        item.ParentInventory = source;
+        if (id < 115) { character.InteractableItems.Add(item); }
+        ids.Add(id);
+    }
+    var client = new Client { Character = character };
+
+    ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids.ToImmutable()), client);
+
+    Assert.Equal(25, storage.currentItemCount);
+    Assert.Equal(5, source.Items.Count);
+    var warning = Assert.Single(Plugin.DebugConsole.Warnings);
+    Assert.True(warning.Contains("accepted=15"));
+    Assert.True(warning.Contains("NotInteractablex5"));
 }
 
 static void ServerProcessesStoreBatch()
@@ -656,6 +722,7 @@ static ConditionStorage CreateStorage()
         itemType = new ItemPrefab("test-item")
     };
     typeof(ConditionStorage).GetProperty("maxItemCount")!.SetValue(storage, 1024);
+    target.Storage = storage;
     container.Component = storage;
     Entity.Register(container);
     return storage;

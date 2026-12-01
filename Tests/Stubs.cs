@@ -137,7 +137,7 @@ namespace Barotrauma
 
         public bool CanBePutInSlot(Item item, int slotIndex) => !RejectPut;
 
-        public bool TryPutItem(Item item, Character? user, bool createNetworkEvent = true)
+        public virtual bool TryPutItem(Item item, Character? user, bool createNetworkEvent = true)
         {
             if (RejectPut) { return false; }
             Items.Add(item);
@@ -145,7 +145,7 @@ namespace Barotrauma
             return true;
         }
 
-        public bool TryPutItem(Item item, int slotIndex, bool allowSwapping, bool allowCombine,
+        public virtual bool TryPutItem(Item item, int slotIndex, bool allowSwapping, bool allowCombine,
             Character? user, bool createNetworkEvent)
         {
             if (RejectPut) { return false; }
@@ -159,7 +159,22 @@ namespace Barotrauma
         public void CreateNetworkEvent() => NetworkEventCount++;
     }
 
-    public sealed class ItemInventory : Inventory;
+    public sealed class ItemInventory : Inventory
+    {
+        public ConditionStorage? Storage { get; set; }
+
+        public override bool TryPutItem(Item item, int slotIndex, bool allowSwapping, bool allowCombine,
+            Character? user, bool createNetworkEvent)
+        {
+            if (Storage == null) { return base.TryPutItem(item, slotIndex, allowSwapping, allowCombine, user, createNetworkEvent); }
+
+            bool run = InventoryPatches.PutItemPatch.Prefix(this, user, slotIndex, item, out var state);
+            if (!run) { return false; }
+            if (!base.TryPutItem(item, slotIndex, allowSwapping, allowCombine, user, createNetworkEvent)) { return false; }
+            InventoryPatches.PutItemPatch.Postfix(state);
+            return true;
+        }
+    }
 
     public sealed class ItemContainer
     {
@@ -201,6 +216,7 @@ namespace Barotrauma.Networking
 {
     public sealed class Client
     {
+        public string Name { get; set; } = "test-client";
         public Character? Character { get; set; }
     }
 }
@@ -290,6 +306,12 @@ namespace Barotrauma
     {
         public static bool Unloading { get; set; }
     }
+
+    public static class DebugConsole
+    {
+        public static List<string> Warnings { get; } = new();
+        public static void AddWarning(string message) => Warnings.Add(message);
+    }
 }
 
 namespace ItemIOFramework
@@ -305,7 +327,9 @@ namespace ItemIOFramework
 
     public sealed class TestDebugConsole
     {
+        public List<string> Warnings { get; } = new();
         public void ThrowError(string message) => throw new InvalidOperationException(message);
+        public void AddWarning(string message) => Warnings.Add(message);
     }
 
     public partial class ConditionStorage

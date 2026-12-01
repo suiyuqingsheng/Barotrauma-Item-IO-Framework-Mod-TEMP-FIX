@@ -47,6 +47,23 @@ internal static class ConditionStorageNetworkServer
 
 public partial class ConditionStorage
 {
+    private enum StoreItemRejection
+    {
+        None,
+        ItemMissing,
+        ItemRemoved,
+        ItemQueuedForRemoval,
+        TypeMismatch,
+        SlotUnavailable,
+        PickupAttached,
+        HoldableAttached,
+        NoAccess,
+        NotInteractable,
+        StackFull
+    }
+
+    private readonly record struct StoreItemResult(StoreItemRejection Rejection, Inventory? SourceInventory);
+
     private readonly ConditionalWeakTable<Client, StoreOperationState> lastStoreOperationIds = new();
 
     private sealed class StoreOperationState
@@ -91,13 +108,25 @@ public partial class ConditionStorage
             lastStoreOperationIds.AddOrUpdate(client, new StoreOperationState { LastOperationId = id });
         }
 
+        int countBefore = currentItemCount;
+        int acceptedCount = 0;
+        Dictionary<StoreItemRejection, int> rejections = new();
         HashSet<Inventory> sourceInventories = new();
         foreach (ushort itemId in itemIds.Distinct())
         {
-            if (IsStackFull) { break; }
-            if (TryServerStoreItem(client, itemId) is { } sourceInventory)
+            StoreItemResult result = TryServerStoreItem(client, itemId);
+            if (result.SourceInventory is { } sourceInventory)
             {
                 sourceInventories.Add(sourceInventory);
+            }
+            if (result.Rejection == StoreItemRejection.None)
+            {
+                acceptedCount++;
+            }
+            else
+            {
+                rejections.TryGetValue(result.Rejection, out int rejectionCount);
+                rejections[result.Rejection] = rejectionCount + 1;
             }
         }
 
@@ -107,19 +136,47 @@ public partial class ConditionStorage
         {
             sourceInventory.CreateNetworkEvent();
         }
+
+        if (rejections.Count > 0)
+        {
+            string reasons = string.Join(", ", rejections.Select(pair => $"{pair.Key}x{pair.Value}"));
+            Plugin.DebugConsole.AddWarning($"[ItemIO] StoreBatch op={operationId} client={client.Name} " +
+                                    $"items={itemIds.Length} accepted={acceptedCount} rejected={reasons} " +
+                                    $"count={countBefore}->{currentItemCount}");
+        }
     }
 
-    private Inventory? TryServerStoreItem(Client client, ushort itemId)
+    private StoreItemResult TryServerStoreItem(Client client, ushort itemId)
     {
-        if (client.Character is not { } character || itemInventory is not { } inventory) { return null; }
-        if (IsStackFull) { return null; }
-        if (Entity.FindEntityByID(itemId) is not Item { Removed: false, IsInRemoveQueue: false } item) { return null; }
+        if (client.Character is not { } character || itemInventory is not { } inventory)
+        {
+            return new StoreItemResult(StoreItemRejection.NoAccess, null);
+        }
+        if (IsStackFull) { return new StoreItemResult(StoreItemRejection.StackFull, null); }
+        if (Entity.FindEntityByID(itemId) is not Item item)
+        {
+            return new StoreItemResult(StoreItemRejection.ItemMissing, null);
+        }
+        if (item.Removed) { return new StoreItemResult(StoreItemRejection.ItemRemoved, null); }
+        if (item.IsInRemoveQueue) { return new StoreItemResult(StoreItemRejection.ItemQueuedForRemoval, null); }
 
         ItemPrefab? expectedPrefab = itemType ?? GetStackedItem()?.Prefab;
-        if (expectedPrefab == null || item.Prefab.Identifier != expectedPrefab.Identifier || SlotContains(item)) { return null; }
-        if (!item.AllowedSlots.Any() || item.IsStuckInHandSlot || !inventory.CanBePutInSlot(item, slotIndex)) { return null; }
-        if (item.GetComponent<Pickable>() is { IsAttached: true, PickingDone: false }) { return null; }
-        if (item.GetComponent<Holdable>() is { } holdable && !holdable.CanBeDeattached()) { return null; }
+        if (expectedPrefab == null || item.Prefab.Identifier != expectedPrefab.Identifier || SlotContains(item))
+        {
+            return new StoreItemResult(StoreItemRejection.TypeMismatch, null);
+        }
+        if (!item.AllowedSlots.Any() || item.IsStuckInHandSlot || !inventory.CanBePutInSlot(item, slotIndex))
+        {
+            return new StoreItemResult(StoreItemRejection.SlotUnavailable, null);
+        }
+        if (item.GetComponent<Pickable>() is { IsAttached: true, PickingDone: false })
+        {
+            return new StoreItemResult(StoreItemRejection.PickupAttached, null);
+        }
+        if (item.GetComponent<Holdable>() is { } holdable && !holdable.CanBeDeattached())
+        {
+            return new StoreItemResult(StoreItemRejection.HoldableAttached, null);
+        }
 
         bool canAccess = item.CanClientAccess(client);
         if (!canAccess && item.PreviousParentInventory is { } previousParentInventory)
@@ -127,7 +184,8 @@ public partial class ConditionStorage
             canAccess = character.CanAccessInventory(previousParentInventory,
                 CharacterInventory.AccessLevel.AllowBotsAndPets);
         }
-        if (!canAccess || !item.IsInteractable(character)) { return null; }
+        if (!item.IsInteractable(character)) { return new StoreItemResult(StoreItemRejection.NotInteractable, null); }
+        if (!canAccess) { return new StoreItemResult(StoreItemRejection.NoAccess, null); }
 
         Inventory? sourceInventory = item.ParentInventory ?? item.PreviousParentInventory;
         item.Drop(character, createNetworkEvent: false, setTransform: false);
@@ -140,9 +198,9 @@ public partial class ConditionStorage
             {
                 item.Drop(character, createNetworkEvent: true, setTransform: true);
             }
-            return sourceInventory;
+            return new StoreItemResult(StoreItemRejection.SlotUnavailable, sourceInventory);
         }
 
-        return sourceInventory;
+        return new StoreItemResult(StoreItemRejection.None, sourceInventory);
     }
 }
