@@ -91,7 +91,7 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
     /// </summary>
     private bool invalidSlotIndexReported;
 
-    private readonly HashSet<Item> internalRemovals = new();
+    private readonly HashSet<Item> internalRemovals = [];
     private bool countSyncPending;
 
     public ConditionStorage(Item item, ContentXElement element) : base(item, element) { }
@@ -166,7 +166,7 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
 
     partial void OnCountActualChanged();
     partial void OnCountPredictionChanged();
-    partial void OnItemAbsorbed(Item item);
+    partial void OnItemPut(Item item);
 
     /// <summary>
     /// 容器槽位中保持可见的物品数量。其余的物品只计数，不实际显示。
@@ -244,8 +244,13 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
 
     public bool TryConsumeInternalRemoval(Item item) => internalRemovals.Remove(item);
 
-    public void OnPutItemDone(Character? user)
+    public void OnPutItemDone(Character? user, Item? putItem = null, bool trackForNetwork = false)
     {
+        if (trackForNetwork && putItem != null)
+        {
+            OnItemPut(putItem);
+        }
+
         IReadOnlyList<Item> targetSlotItems = GetSlotItems();
         if (targetSlotItems.Count == 0) { return; }
 
@@ -272,7 +277,6 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
             }
             Entity.Spawner.AddItemToRemoveQueue(item);
             SetItemCount(currentItemCount + 1);
-            OnItemAbsorbed(item);
             MarkInternalRemoval(item);
             inventory.RemoveItem(item);
         }

@@ -168,7 +168,7 @@ namespace Barotrauma
         {
             if (Storage == null) { return base.TryPutItem(item, slotIndex, allowSwapping, allowCombine, user, createNetworkEvent); }
 
-            bool run = InventoryPatches.PutItemPatch.Prefix(this, user, slotIndex, item, out var state);
+            bool run = InventoryPatches.PutItemPatch.Prefix(this, user, slotIndex, item, createNetworkEvent, out var state);
             if (!run) { return false; }
             if (!base.TryPutItem(item, slotIndex, allowSwapping, allowCombine, user, createNetworkEvent)) { return false; }
             InventoryPatches.PutItemPatch.Postfix(state);
@@ -338,6 +338,6 @@ namespace ItemIOFramework
 
         partial void CreateSyncItemCountEvent() => SyncEventCount++;
 
-        public void TestAbsorb(Item item) => OnItemAbsorbed(item);
+        public void TestPut(Item item) => OnItemPut(item);
     }
 }

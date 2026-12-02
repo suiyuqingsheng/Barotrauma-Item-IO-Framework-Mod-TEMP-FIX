@@ -10,11 +10,12 @@ public partial class ConditionStorage
     private readonly List<ushort> pendingStoreItems = new();
     private ulong nextStoreOperationId = 1;
 
-    partial void OnItemAbsorbed(Item item)
+    partial void OnItemPut(Item item)
     {
         if (GameMain.NetworkMember is not { IsClient: true }) { return; }
 
         pendingStoreItems.Add(item.ID);
+        IsActive = true;
     }
 
     partial void UpdateProjectSpecific(float deltaTime)

@@ -27,7 +27,7 @@ internal static class ConditionStorageState
 
 internal static class ConditionStorageAbsorbedItems
 {
-    private static readonly ConditionalWeakTable<Item, object> absorbedItems = new();
+    private static readonly ConditionalWeakTable<Item, object> absorbedItems = [];
 
     public static void Mark(Item item) => absorbedItems.AddOrUpdate(item, new object());
 

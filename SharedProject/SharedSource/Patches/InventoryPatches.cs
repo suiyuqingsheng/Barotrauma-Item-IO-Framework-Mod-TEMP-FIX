@@ -24,22 +24,26 @@ internal static class InventoryPatches
             public readonly int SlotIndex;
             public readonly Item Item;
             public readonly Character? User;
+            public readonly bool CreateNetworkEvent;
 
-            public Context(ConditionStorage target, Inventory inventory, int slotIndex, Item item, Character? user)
+            public Context(ConditionStorage target, Inventory inventory, int slotIndex, Item item,
+                Character? user, bool createNetworkEvent)
             {
                 Target = target;
                 Inventory = inventory;
                 SlotIndex = slotIndex;
                 Item = item;
                 User = user;
+                CreateNetworkEvent = createNetworkEvent;
             }
         }
 
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Inventory), "PutItem",
-                new[] { typeof(Item), typeof(int), typeof(Character), typeof(bool), typeof(bool), typeof(bool) });
+                [typeof(Item), typeof(int), typeof(Character), typeof(bool), typeof(bool), typeof(bool)]);
 
-        public static bool Prefix(Inventory __instance, Character? user, int i, Item item, out Context? __state)
+        public static bool Prefix(Inventory __instance, Character? user, int i, Item item,
+            bool createNetworkEvent, out Context? __state)
         {
             __state = null;
             if (!ConditionStorageAbsorbedItems.CanPutOnServer(item)) { return false; }
@@ -47,7 +51,7 @@ internal static class InventoryPatches
             ConditionStorage? target = ConditionStorage.GetFromInventory(__instance);
             if (target != null && i == target.slotIndex)
             {
-                __state = new Context(target, __instance, i, item, user);
+                __state = new Context(target, __instance, i, item, user, createNetworkEvent);
             }
             return true;
         }
@@ -56,7 +60,7 @@ internal static class InventoryPatches
         {
             if (__state != null && __state.Inventory.GetItemsAt(__state.SlotIndex).Contains(__state.Item))
             {
-                __state.Target.OnPutItemDone(__state.User);
+                __state.Target.OnPutItemDone(__state.User, __state.Item, __state.CreateNetworkEvent);
             }
         }
     }
@@ -80,7 +84,7 @@ internal static class InventoryPatches
         }
 
         private static MethodBase TargetMethod() =>
-            AccessTools.Method(typeof(Inventory), "RemoveItem", new[] { typeof(Item) });
+            AccessTools.Method(typeof(Inventory), "RemoveItem", [typeof(Item)]);
 
         public static bool Prefix(Inventory __instance, out Context? __state, Item item)
         {
@@ -119,11 +123,10 @@ internal static class InventoryPatches
     {
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Inventory), "TryPutItem",
-                new[]
-                {
+                [
                     typeof(Item), typeof(int), typeof(bool), typeof(bool), typeof(Character),
                     typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool)
-                });
+                ]);
 
         public static bool Prefix(Item item, ref bool __result)
         {
@@ -144,7 +147,7 @@ internal static class InventoryPatches
     {
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Inventory), "TrySwapping",
-                new[] { typeof(int), typeof(Item), typeof(Character), typeof(bool), typeof(bool), typeof(bool) });
+                [typeof(int), typeof(Item), typeof(Character), typeof(bool), typeof(bool), typeof(bool)]);
 
         public static bool Prefix(Inventory __instance, Item? item, ref bool __result)
         {

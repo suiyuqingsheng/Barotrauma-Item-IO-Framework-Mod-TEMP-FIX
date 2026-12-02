@@ -12,6 +12,8 @@ var tests = new (string Name, Action Run)[]
     ("take plan spawns only missing representatives", TakePlanSpawnsMissing),
     ("take plan never spends more than the stacked count", TakePlanClampsAtCount),
     ("total count includes stacked and representative items", TotalCountIncludesBoth),
+    ("empty box batch includes representatives and absorbed items", EmptyBoxBatchIncludesAllPutItems),
+    ("empty box batch remains correct when vanilla state arrives first", EmptyBoxBatchAfterVanillaState),
     ("client splits pending batches at 1024 items", ClientSplitsOversizedBatch),
     ("put patch rejects absorbed items on the server", PutPatchRejectsAbsorbedItem),
     ("put patch waits for the item to be present", PutPatchWaitsForActualInsert),
@@ -112,6 +114,63 @@ static void TotalCountIncludesBoth()
     Assert.Equal(17, ConditionStorageState.GetTotalCount(10, 7));
 }
 
+static void EmptyBoxBatchIncludesAllPutItems()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+
+    for (ushort id = 100; id < 132; id++)
+    {
+        var item = CreateItem(storage, id);
+        inventory.Items.Add(item);
+        item.ParentInventory = inventory;
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
+    }
+
+    Assert.Equal(25, storage.currentItemCount);
+    Assert.Equal(7, inventory.Items.Count);
+    storage.Update(0.0f, new Camera());
+    var request = Assert.Single(network.Sent);
+    var data = Assert.IsType<StoreBatchRequest>(request.Data);
+    Assert.Equal(32, data.ItemIds.Length);
+    Assert.Equal((ushort)100, data.ItemIds[0]);
+    Assert.Equal((ushort)131, data.ItemIds[^1]);
+}
+
+static void EmptyBoxBatchAfterVanillaState()
+{
+    var context = CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
+    var ids = ImmutableArray.CreateBuilder<ushort>();
+    ids.Add(first.ID);
+    for (ushort id = 3; id <= 33; id++)
+    {
+        var item = CreateItem(storage, id);
+        source.Items.Add(item);
+        item.ParentInventory = source;
+        client.Character!.InteractableItems.Add(item);
+        ids.Add(id);
+    }
+
+    for (int i = 0; i < 7; i++)
+    {
+        var item = source.Items[0];
+        source.Items.RemoveAt(0);
+        target.Items.Add(item);
+        item.ParentInventory = target;
+    }
+
+    ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids.ToImmutable()), client);
+
+    Assert.Equal(25, storage.currentItemCount);
+    Assert.Equal(7, target.Items.Count);
+    Assert.Equal(0, source.Items.Count);
+    Assert.Equal((ushort)2, target.Items[0].ID);
+    Assert.Equal((ushort)8, target.Items[6].ID);
+}
+
 static void ClientSplitsOversizedBatch()
 {
     var network = new TestGameNetwork();
@@ -128,7 +187,7 @@ static void ClientSplitsOversizedBatch()
         var item = CreateItem(storage, (ushort)(1000 + i));
         inventory.Items.Add(item);
         item.ParentInventory = inventory;
-        storage.OnPutItemDone(null);
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
     }
 
     storage.Update(0.0f, new Camera());
@@ -147,7 +206,7 @@ static void PutPatchRejectsAbsorbedItem()
     var item = CreateItem(storage, 2);
     ConditionStorageAbsorbedItems.Mark(item);
 
-    bool run = InventoryPatches.PutItemPatch.Prefix(storage.itemInventory!, null, 0, item, out var state);
+    bool run = InventoryPatches.PutItemPatch.Prefix(storage.itemInventory!, null, 0, item, true, out var state);
 
     Assert.False(run);
     Assert.True(state is null);
@@ -162,7 +221,7 @@ static void PutPatchWaitsForActualInsert()
     FillPreservedItems(storage, 10);
     var item = CreateItem(storage, 20);
 
-    bool run = InventoryPatches.PutItemPatch.Prefix(inventory, null, 0, item, out var state);
+    bool run = InventoryPatches.PutItemPatch.Prefix(inventory, null, 0, item, true, out var state);
     Assert.True(run);
     InventoryPatches.PutItemPatch.Postfix(state);
     Assert.Equal(10, storage.currentItemCount);
@@ -288,7 +347,7 @@ static void ClientHandlesHighThroughput()
         var item = CreateItem(storage, (ushort)(1000 + i));
         inventory.Items.Add(item);
         item.ParentInventory = inventory;
-        storage.OnPutItemDone(null);
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
         Assert.Equal(7, inventory.Items.Count);
     }
 
@@ -349,8 +408,8 @@ static void ClientBatchesAbsorbedItemIds()
     var first = CreateItem(storage, 2);
     var second = CreateItem(storage, 3);
 
-    storage.TestAbsorb(first);
-    storage.TestAbsorb(second);
+    storage.TestPut(first);
+    storage.TestPut(second);
     Assert.Equal(0, network.Sent.Count);
 
     storage.Update(0.0f, new Camera());
@@ -472,7 +531,7 @@ static void ClientSendsAbsorbedItemId()
     var storage = CreateStorage();
     var item = CreateItem(storage, 2);
 
-    storage.TestAbsorb(item);
+    storage.TestPut(item);
     Assert.Equal(0, network.Sent.Count);
     storage.Update(0.0f, new Camera());
 
@@ -498,7 +557,7 @@ static void ClientCompressionSupportsConsecutiveItems()
         storage.itemInventory!.Items.Add(item);
         item.ParentInventory = storage.itemInventory;
 
-        storage.OnPutItemDone(null);
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
 
         Assert.Equal(11 + id - 20, storage.currentItemCount);
         Assert.Equal(7, storage.itemInventory.Items.Count);
@@ -545,9 +604,8 @@ static void BulkCompressionAbsorbsAllExcess()
         var item = CreateItem(storage, id);
         inventory.Items.Add(item);
         item.ParentInventory = inventory;
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
     }
-
-    storage.OnPutItemDone(null);
 
     Assert.Equal(13, storage.currentItemCount);
     Assert.Equal(7, inventory.Items.Count);

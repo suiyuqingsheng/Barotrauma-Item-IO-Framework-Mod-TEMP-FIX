@@ -64,7 +64,7 @@ public partial class ConditionStorage
 
     private readonly record struct StoreItemResult(StoreItemRejection Rejection, Inventory? SourceInventory);
 
-    private readonly ConditionalWeakTable<Client, StoreOperationState> lastStoreOperationIds = new();
+    private readonly ConditionalWeakTable<Client, StoreOperationState> lastStoreOperationIds = [];
 
     private sealed class StoreOperationState
     {
@@ -73,7 +73,7 @@ public partial class ConditionStorage
 
     internal void ServerStoreItem(Client client, ushort itemId)
     {
-        ServerStoreItems(client, ImmutableArray.Create(itemId), operationId: null);
+        ServerStoreItems(client, [itemId], operationId: null);
     }
 
     internal void ServerStoreBatch(Client client, StoreBatchRequest request)
@@ -110,8 +110,8 @@ public partial class ConditionStorage
 
         int countBefore = currentItemCount;
         int acceptedCount = 0;
-        Dictionary<StoreItemRejection, int> rejections = new();
-        HashSet<Inventory> sourceInventories = new();
+        Dictionary<StoreItemRejection, int> rejections = [];
+        HashSet<Inventory> sourceInventories = [];
         foreach (ushort itemId in itemIds.Distinct())
         {
             StoreItemResult result = TryServerStoreItem(client, itemId);
