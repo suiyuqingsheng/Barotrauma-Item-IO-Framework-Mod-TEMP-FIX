@@ -12,6 +12,9 @@ public partial class ConditionStorage
     /// </summary>
     private readonly struct EventData : ItemComponent.IEventData
     {
+        /// <summary>
+        /// 不占用槽位实体的权威数量。
+        /// </summary>
         public readonly int ItemCount;
 
         public EventData(int itemCount)
@@ -31,6 +34,9 @@ public partial class ConditionStorage
     public override bool ValidateEventData(NetEntityEvent.IData data)
         => TryExtractEventData<EventData>(data, out _);
 
+    /// <summary>
+    /// 创建当前权威数量的状态事件；物品已移除时不再发送。
+    /// </summary>
     partial void CreateSyncItemCountEvent()
     {
         if (Item.Removed) { return; }
@@ -38,6 +44,9 @@ public partial class ConditionStorage
         Item.CreateServerEvent(this, new EventData(currentItemCount));
     }
 
+    /// <summary>
+    /// 把权威数量写入服务端组件事件。
+    /// </summary>
     public void ServerEventWrite(IWriteMessage msg, Client c, [AllowNull] NetEntityEvent.IData extraData = null)
     {
         EventData eventData = ExtractEventData<EventData>(extraData);

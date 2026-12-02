@@ -193,7 +193,7 @@ static void ClientSplitsOversizedBatch()
     storage.Update(0.0f, new Camera());
 
     Assert.Equal(2, network.Sent.Count);
-    Assert.Equal(1024, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).ItemIds.Length);
+    Assert.Equal(StoreBatchRequest.MaxBatchSize, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).ItemIds.Length);
     Assert.Equal(76, Assert.IsType<StoreBatchRequest>(network.Sent[1].Data).ItemIds.Length);
     Assert.Equal(1UL, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).OperationId);
     Assert.Equal(2UL, Assert.IsType<StoreBatchRequest>(network.Sent[1].Data).OperationId);
@@ -324,7 +324,7 @@ static void ServerIgnoresEmptyBatch()
 static void ServerRejectsOversizedBatch()
 {
     var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
-    var ids = ImmutableArray.CreateRange(Enumerable.Repeat((ushort)0, 1025));
+    var ids = ImmutableArray.CreateRange(Enumerable.Repeat((ushort)0, StoreBatchRequest.MaxBatchSize + 1));
 
     ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids), client);
 

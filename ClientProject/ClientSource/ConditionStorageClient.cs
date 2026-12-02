@@ -13,6 +13,9 @@ public partial class ConditionStorage
     /// <summary>
     /// 读取服务端发来的权威数量。
     /// </summary>
+    /// <remarks>
+    /// 网络事件可能乱序到达，因此只接受时间戳不早于最后一次已应用数量的消息。
+    /// </remarks>
     public void ClientEventRead(IReadMessage msg, float sendingTime)
     {
         int count = msg.ReadRangedInteger(0, maxItemCount);
