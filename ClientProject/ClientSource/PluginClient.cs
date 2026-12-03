@@ -14,4 +14,10 @@ public partial class Plugin
         HookService.RegisterHook<PluginDrawSlotForegroundDelegate>(InventorySlotHooks.OnDrawSlotForeground);
         HookService.RegisterHook<PluginItemSlotGetTooltipDelegate>(InventorySlotHooks.OnItemSlotGetTooltip);
     }
+
+    partial void DisposeProjectSpecific()
+    {
+        // 钩子本身由服务自动移除，这里清掉绘制缓存，避免静态字段继续持有游戏对象
+        InventorySlotHooks.ResetCaches();
+    }
 }

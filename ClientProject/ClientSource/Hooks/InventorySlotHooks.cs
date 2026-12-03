@@ -45,6 +45,20 @@ internal static class InventorySlotHooks
     /// </summary>
     private static readonly Identifier stackedCountTextKey = "stackbox.stackedcount".ToIdentifier();
 
+    /// <summary>
+    /// 清空绘制缓存与已报告集合，插件卸载时调用。
+    /// </summary>
+    /// <remarks>
+    /// 这些静态字段存放的是游戏对象，主动清空可以避免插件侧静态引用延长它们的生命周期。
+    /// </remarks>
+    internal static void ResetCaches()
+    {
+        itemsReportedWithoutContainer.Clear();
+        cachedIndicatorStyle = null;
+        cachedIndicatorSprite = null;
+        cachedEmptyIndicatorSprite = null;
+    }
+
     private static Action<SpriteBatch, Inventory, Sprite, Sprite, Rectangle, float, bool>? CreateDrawItemStateIndicatorDelegate()
     {
         MethodInfo? method = AccessTools.Method(typeof(Inventory), "DrawItemStateIndicator",
@@ -90,7 +104,7 @@ internal static class InventorySlotHooks
 
         if (slot.HighlightColor.A > 0)
         {
-            float inflateAmount = (slot.HighlightColor.A / 255.0f) * slot.HighlightScaleUpAmount * 0.5f;
+            float inflateAmount = slot.HighlightColor.A / 255.0f * slot.HighlightScaleUpAmount * 0.5f;
             rect.Inflate(rect.Width * inflateAmount, rect.Height * inflateAmount);
         }
 
@@ -203,15 +217,15 @@ internal static class InventorySlotHooks
         Color spriteColor = itemSprite == item.Sprite ? item.GetSpriteColor() : item.GetInventoryIconColor();
 
         Vector2 center = rect.Center.ToVector2()
-            + (new Vector2(conditionStorage.iconShiftX, conditionStorage.iconShiftY)) * slot.Rect.Size.ToVector2() * 0.5f;
+            + new Vector2(conditionStorage.iconShiftX, conditionStorage.iconShiftY) * slot.Rect.Size.ToVector2() * 0.5f;
 
         // 槽位位于屏幕底部时，原版会把物品贴图往上移，
         // 堆叠物品的图标也要跟着移动才能保持对齐
         if (center.Y > GameMain.GraphicsHeight)
         {
             center.Y -= Math.Min(
-                (center.Y + itemSprite.size.Y / 2 * scale) - GameMain.GraphicsHeight,
-                (center.Y - itemSprite.size.Y / 2 * scale) - rect.Y);
+                center.Y + itemSprite.size.Y / 2 * scale - GameMain.GraphicsHeight,
+                center.Y - itemSprite.size.Y / 2 * scale - rect.Y);
         }
 
         itemSprite.Draw(spriteBatch, center, spriteColor, rotation, scale * conditionStorage.iconScale);

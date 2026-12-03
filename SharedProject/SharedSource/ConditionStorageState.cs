@@ -74,4 +74,9 @@ internal static class ConditionStorageAbsorbedItems
     /// </summary>
     public static bool CanPutOnServer(Item item) =>
         GameMain.NetworkMember is not { IsServer: true } || !Contains(item);
+
+    /// <summary>
+    /// 清空所有标记；插件卸载时调用，避免静态表继续持有物品。
+    /// </summary>
+    public static void Clear() => absorbedItems.Clear();
 }

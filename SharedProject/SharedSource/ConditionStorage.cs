@@ -347,7 +347,17 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
     /// <summary>
     /// 消费内部移除标记；每个标记只应匹配一次真实移除。
     /// </summary>
-    public bool TryConsumeInternalRemoval(Item item) => internalRemovals.Remove(item);
+    /// <remarks>
+    /// 标记匹配不上时可能是物品已经离开槽位，此时顺手清掉已经销毁的物品，
+    /// 避免集合长期持有它们、让已删除的物品无法被回收。
+    /// </remarks>
+    public bool TryConsumeInternalRemoval(Item item)
+    {
+        if (internalRemovals.Remove(item)) { return true; }
+
+        internalRemovals.RemoveWhere(static removedItem => removedItem.Removed);
+        return false;
+    }
 
     /// <summary>
     /// 物品成功放入堆叠槽位后更新元数据并压缩超额代表物品。

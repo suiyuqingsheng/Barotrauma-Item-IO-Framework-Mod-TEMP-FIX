@@ -127,23 +127,21 @@ internal static class InventoryPatches
         public static bool Prefix(Inventory __instance, out Context? __state, Item item)
         {
             __state = null;
-            // 潜艇正在卸载时不要生成替代物品。
-            if (!Submarine.Unloading)
-            {
-                ConditionStorage? target = ConditionStorage.GetFromInventory(__instance);
-                if (target != null && target.SlotContains(item))
-                {
-                    if (target.TryConsumeInternalRemoval(item))
-                    {
-                        return true;
-                    }
 
-                    target.QualityStacked = item.Quality;
-                    target.ConditionStacked = item.Condition;
-                    target.itemType = item.Prefab;
-                    __state = new Context(target, item);
-                }
-            }
+            ConditionStorage? target = ConditionStorage.GetFromInventory(__instance);
+            if (target == null || !target.SlotContains(item)) { return true; }
+
+            // 内部移除标记必须在所有分支上消费，否则标记会一直留在组件里，
+            // 让已经删除的物品无法被回收。
+            if (target.TryConsumeInternalRemoval(item)) { return true; }
+
+            // 潜艇正在卸载时不要生成替代物品。
+            if (Submarine.Unloading) { return true; }
+
+            target.QualityStacked = item.Quality;
+            target.ConditionStacked = item.Condition;
+            target.itemType = item.Prefab;
+            __state = new Context(target, item);
             return true;
         }
 

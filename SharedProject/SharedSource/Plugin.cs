@@ -53,9 +53,25 @@ public partial class Plugin : IBarotraumaPlugin
 
     public void Dispose()
     {
-        // 补丁和钩子会在插件卸载时自动移除
+        // 补丁和钩子会在插件卸载时自动移除，这里只需要清理插件自己的静态状态
         DebugConsole.NewMessage("ItemIOFramework disposed!", Color.Lime);
+
+        DisposeProjectSpecific();
+        ConditionStorageAbsorbedItems.Clear();
+
+        // 静态字段会随插件的加载上下文一起回收，这里主动置空以符合卸载约定，
+        // 避免插件侧的静态引用继续持有游戏对象
+        debugConsole = null;
+        itemComponentRegistrar = null;
+        harmonyProvider = null;
+        hookService = null;
+        gameNetwork = null;
     }
+
+    /// <summary>
+    /// 平台相关的静态状态清理；仅客户端有需要清理的缓存。
+    /// </summary>
+    partial void DisposeProjectSpecific();
 
     public void OnContentLoaded()
     {
