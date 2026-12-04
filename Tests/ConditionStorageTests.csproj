@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\SharedProject\SharedSource\ConditionStorage.cs" Link="Production\ConditionStorage.cs" />
+    <Compile Include="..\SharedProject\SharedSource\ConditionStorageStack.cs" Link="Production\ConditionStorageStack.cs" />
+    <Compile Include="..\SharedProject\SharedSource\ConditionStorageLookup.cs" Link="Production\ConditionStorageLookup.cs" />
     <Compile Include="..\SharedProject\SharedSource\ConditionStorageState.cs" Link="Production\ConditionStorageState.cs" />
     <Compile Include="..\SharedProject\SharedSource\Patches\InventoryPatches.cs" Link="Production\InventoryPatches.cs" />
     <Compile Include="..\SharedProject\SharedSource\ConditionStorageNetwork.cs" Link="Production\ConditionStorageNetwork.cs" />

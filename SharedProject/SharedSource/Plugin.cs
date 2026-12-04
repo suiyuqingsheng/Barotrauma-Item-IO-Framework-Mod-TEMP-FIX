@@ -58,6 +58,7 @@ public partial class Plugin : IBarotraumaPlugin
 
         DisposeProjectSpecific();
         ConditionStorageAbsorbedItems.Clear();
+        ConditionStorageLookup.Clear();
 
         // 静态字段会随插件的加载上下文一起回收，这里主动置空以符合卸载约定，
         // 避免插件侧的静态引用继续持有游戏对象

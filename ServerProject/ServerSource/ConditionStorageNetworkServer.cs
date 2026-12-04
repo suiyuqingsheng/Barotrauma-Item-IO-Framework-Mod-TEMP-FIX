@@ -4,6 +4,7 @@ using Barotrauma.Networking;
 using Barotrauma.Plugins;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.CompilerServices;
 
@@ -15,7 +16,7 @@ namespace ItemIOFramework;
 internal static class ConditionStorageNetworkServer
 {
     /// <summary>
-    /// 注册批量与旧版单物品移入处理器。
+    /// 注册批量与旧版单物品移入处理器，以及批量取出处理器。
     /// </summary>
     internal static void Register()
     {
@@ -24,11 +25,15 @@ internal static class ConditionStorageNetworkServer
             ConditionStorageNetworkHeader.StoreItem, HandleStoreItem);
         Plugin.GameNetwork.RegisterHandler<ConditionStorageNetworkHeader, StoreBatchRequest>(
             ConditionStorageNetworkHeader.StoreBatch, HandleStoreBatch);
+        Plugin.GameNetwork.RegisterHandler<ConditionStorageNetworkHeader, TakeBatchRequest>(
+            ConditionStorageNetworkHeader.TakeBatch, HandleTakeBatch);
     }
 
     /// <summary>
     /// 处理旧版单物品移入请求，保留与旧客户端兼容。
     /// </summary>
+    /// <param name="request">客户端发来的请求。</param>
+    /// <param name="client">发起请求的客户端。</param>
     internal static void HandleStoreItem(StoreItemRequest request, Client client)
     {
         if (client.Character is not { } character) { return; }
@@ -44,6 +49,8 @@ internal static class ConditionStorageNetworkServer
     /// <summary>
     /// 处理当前客户端发送的批量移入请求。
     /// </summary>
+    /// <param name="request">客户端发来的请求。</param>
+    /// <param name="client">发起请求的客户端。</param>
     internal static void HandleStoreBatch(StoreBatchRequest request, Client client)
     {
         if (client.Character is not { } character) { return; }
@@ -54,6 +61,23 @@ internal static class ConditionStorageNetworkServer
         }
 
         storage.ServerStoreBatch(client, request);
+    }
+
+    /// <summary>
+    /// 处理当前客户端发送的批量取出请求。
+    /// </summary>
+    /// <param name="request">客户端发来的请求。</param>
+    /// <param name="client">发起请求的客户端。</param>
+    internal static void HandleTakeBatch(TakeBatchRequest request, Client client)
+    {
+        if (client.Character is not { } character) { return; }
+        if (Entity.FindEntityByID(request.ContainerId) is not Item { Removed: false } containerItem ||
+            containerItem.GetComponent<ConditionStorage>() is not { } storage)
+        {
+            return;
+        }
+
+        storage.ServerTakeItems(client, request);
     }
 }
 
@@ -109,6 +133,11 @@ public partial class ConditionStorage
     private readonly ConditionalWeakTable<Client, StoreOperationState> lastStoreOperationIds = [];
 
     /// <summary>
+    /// 每个客户端最近一次成功接收的取出操作编号。
+    /// </summary>
+    private readonly ConditionalWeakTable<Client, StoreOperationState> lastTakeOperationIds = [];
+
+    /// <summary>
     /// 单个客户端的批量操作编号状态。
     /// </summary>
     private sealed class StoreOperationState
@@ -122,6 +151,8 @@ public partial class ConditionStorage
     /// <summary>
     /// 处理旧版单物品请求，不使用操作编号去重。
     /// </summary>
+    /// <param name="client">发起请求的客户端。</param>
+    /// <param name="itemId">要移入的物品实体 ID。</param>
     internal void ServerStoreItem(Client client, ushort itemId)
     {
         ServerStoreItems(client, [itemId], operationId: null);
@@ -130,9 +161,89 @@ public partial class ConditionStorage
     /// <summary>
     /// 处理批量请求，并把操作编号交给统一提交流程。
     /// </summary>
+    /// <param name="client">发起请求的客户端。</param>
+    /// <param name="request">客户端发来的请求。</param>
     internal void ServerStoreBatch(Client client, StoreBatchRequest request)
     {
         ServerStoreItems(client, request.ItemIds, request.OperationId);
+    }
+
+    /// <summary>
+    /// 处理批量取出请求，并把操作编号交给统一提交流程。
+    /// </summary>
+    /// <param name="client">发起请求的客户端。</param>
+    /// <param name="request">客户端发来的请求。</param>
+    internal void ServerTakeItems(Client client, TakeBatchRequest request)
+    {
+        if (!TryBeginBatch(client, request.ItemIds, TakeBatchRequest.MaxBatchSize,
+                request.OperationId, lastTakeOperationIds, out var character, out var inventory))
+        {
+            return;
+        }
+
+        foreach (ushort itemId in request.ItemIds.Distinct())
+        {
+            if (Entity.FindEntityByID(itemId) is not Item item) { continue; }
+            // 物品已经离开槽位说明原版库存事件先到并处理完了，这次请求不需要再动它。
+            if (!SlotContains(item)) { continue; }
+            if (!item.IsInteractable(character) || !item.CanClientAccess(client)) { continue; }
+
+            // 丢弃会触发移除补丁，服务端在这里补回一个代表物品并递减数量。
+            // 保留原版的网络事件，让落地物品的位置立刻同步给客户端。
+            item.Drop(character, createNetworkEvent: true, setTransform: true);
+        }
+
+        SyncItemCount();
+        inventory.CreateNetworkEvent();
+    }
+
+    /// <summary>
+    /// 批量请求的统一前置校验：目标库存可访问、批次长度合法、操作编号未重复。
+    /// </summary>
+    /// <remarks>
+    /// 拒绝时仍然回发权威数量与库存状态，客户端已经显示的本地预测值需要被校正。
+    /// </remarks>
+    /// <param name="client">发起请求的客户端。</param>
+    /// <param name="itemIds">本次请求携带的物品 ID。</param>
+    /// <param name="maxBatchSize">协议允许的单批物品数量上限。</param>
+    /// <param name="operationId">客户端操作编号；旧版单物品请求没有编号，传 null。</param>
+    /// <param name="lastOperationIds">该客户端最近一次已接收的操作编号。</param>
+    /// <param name="character">发起请求的角色。</param>
+    /// <param name="inventory">目标物品自身的库存。</param>
+    /// <returns>可以继续处理这一批物品时返回 true。</returns>
+    private bool TryBeginBatch(Client client, ImmutableArray<ushort> itemIds, int maxBatchSize,
+        ulong? operationId, ConditionalWeakTable<Client, StoreOperationState> lastOperationIds,
+        [NotNullWhen(true)] out Character? character, [NotNullWhen(true)] out ItemInventory? inventory)
+    {
+        character = null;
+        inventory = null;
+
+        if (client.Character is not { } clientCharacter || itemInventory is not { } targetInventory)
+        {
+            return false;
+        }
+
+        if (!clientCharacter.CanAccessInventory(targetInventory, CharacterInventory.AccessLevel.AllowBotsAndPets))
+        {
+            SyncItemCount();
+            targetInventory.CreateNetworkEvent();
+            return false;
+        }
+
+        if (itemIds.IsDefaultOrEmpty || itemIds.Length > maxBatchSize) { return false; }
+
+        if (operationId is { } id)
+        {
+            if (lastOperationIds.TryGetValue(client, out var state) && id <= state.LastOperationId)
+            {
+                return false;
+            }
+            lastOperationIds.AddOrUpdate(client, new StoreOperationState { LastOperationId = id });
+        }
+
+        character = clientCharacter;
+        inventory = targetInventory;
+        return true;
     }
 
     /// <summary>
@@ -142,32 +253,17 @@ public partial class ConditionStorage
     /// 物品 ID 按客户端放入顺序处理，保证空箱首批请求先填充 7 个代表物品再压缩剩余物品。
     /// 原版库存事件可能先到或后到，因此已经位于目标槽位的物品会被跳过，已压缩物品会被重放补丁拒绝。
     /// </remarks>
+    /// <param name="client">发起请求的客户端。</param>
+    /// <param name="itemIds">本次请求携带的物品 ID。</param>
+    /// <param name="operationId">客户端操作编号；旧版单物品请求没有编号，传 null。</param>
     private void ServerStoreItems(Client client, ImmutableArray<ushort> itemIds, ulong? operationId)
     {
-        if (client.Character is not { } character ||
-            itemInventory is not { } inventory ||
-            itemContainer == null)
+        if (itemContainer == null) { return; }
+
+        if (!TryBeginBatch(client, itemIds, StoreBatchRequest.MaxBatchSize,
+                operationId, lastStoreOperationIds, out var character, out var inventory))
         {
             return;
-        }
-
-        if (!character.CanAccessInventory(inventory, CharacterInventory.AccessLevel.AllowBotsAndPets))
-        {
-            // 客户端可能已经显示预测数量，即使拒绝也要发回权威校正。
-            SyncItemCount();
-            inventory.CreateNetworkEvent();
-            return;
-        }
-
-        if (itemIds.IsDefaultOrEmpty || itemIds.Length > StoreBatchRequest.MaxBatchSize) { return; }
-
-        if (operationId is { } id)
-        {
-            if (lastStoreOperationIds.TryGetValue(client, out var state) && id <= state.LastOperationId)
-            {
-                return;
-            }
-            lastStoreOperationIds.AddOrUpdate(client, new StoreOperationState { LastOperationId = id });
         }
 
         int countBefore = currentItemCount;
@@ -176,7 +272,7 @@ public partial class ConditionStorage
         HashSet<Inventory> sourceInventories = [];
         foreach (ushort itemId in itemIds.Distinct())
         {
-            StoreItemResult result = TryServerStoreItem(client, itemId);
+            StoreItemResult result = TryServerStoreItem(client, character, inventory, itemId);
             if (result.SourceInventory is { } sourceInventory)
             {
                 sourceInventories.Add(sourceInventory);
@@ -211,12 +307,13 @@ public partial class ConditionStorage
     /// <summary>
     /// 校验并移动单个物品；失败时尽量恢复到原库存，否则安全落地。
     /// </summary>
-    private StoreItemResult TryServerStoreItem(Client client, ushort itemId)
+    /// <param name="client">发起请求的客户端。</param>
+    /// <param name="character">发起请求的角色。</param>
+    /// <param name="inventory">目标物品自身的库存。</param>
+    /// <param name="itemId">要移入的物品实体 ID。</param>
+    /// <returns>本次移入的结果，以及需要同步的源库存。</returns>
+    private StoreItemResult TryServerStoreItem(Client client, Character character, ItemInventory inventory, ushort itemId)
     {
-        if (client.Character is not { } character || itemInventory is not { } inventory)
-        {
-            return new StoreItemResult(StoreItemRejection.NoAccess, null);
-        }
         if (IsStackFull) { return new StoreItemResult(StoreItemRejection.StackFull, null); }
         if (Entity.FindEntityByID(itemId) is not Item item)
         {

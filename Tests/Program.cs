@@ -6,38 +6,49 @@ using ItemIOFramework;
 
 var tests = new (string Name, Action Run)[]
 {
+    // 数量规划
     ("store plan ignores slots at or below the preserve count", StorePlanPreservesRepresentatives),
     ("store plan absorbs all excess items up to capacity", StorePlanAbsorbsExcess),
     ("store plan clamps absorption at max count", StorePlanClampsAtCapacity),
     ("take plan spawns only missing representatives", TakePlanSpawnsMissing),
     ("take plan never spends more than the stacked count", TakePlanClampsAtCount),
     ("total count includes stacked and representative items", TotalCountIncludesBoth),
+
+    // 客户端批量上报
     ("empty box batch includes representatives and absorbed items", EmptyBoxBatchIncludesAllPutItems),
-    ("empty box batch remains correct when vanilla state arrives first", EmptyBoxBatchAfterVanillaState),
     ("client splits pending batches at 1024 items", ClientSplitsOversizedBatch),
-    ("put patch rejects absorbed items on the server", PutPatchRejectsAbsorbedItem),
-    ("put patch waits for the item to be present", PutPatchWaitsForActualInsert),
-    ("remove patch waits for the item to leave the slot", RemovePatchWaitsForActualRemoval),
-    ("absorbed items cannot be replayed into a server inventory", AbsorbedItemReplayIsRejected),
-    ("server corrects prediction when target access is denied", AccessDenialSendsCorrection),
-    ("server rejects attached pickups", ServerRejectsAttachedPickup),
-    ("server rejects items that cannot be deattached", ServerRejectsAttachedHoldable),
-    ("server ignores empty store batches", ServerIgnoresEmptyBatch),
-    ("server rejects oversized store batches", ServerRejectsOversizedBatch),
     ("client handles one hundred consecutive compressions in one batch", ClientHandlesHighThroughput),
-    ("server processes sixty-four items with one sync", ServerHandlesLargeBatch),
-    ("taking one representative spends one stacked item", TakeRepresentativeUsesPlan),
     ("client batches absorbed item ids until update", ClientBatchesAbsorbedItemIds),
+    ("client sends the absorbed item id", ClientSendsAbsorbedItemId),
+
+    // 服务端批量接收
+    ("empty box batch remains correct when vanilla state arrives first", EmptyBoxBatchAfterVanillaState),
+    ("server processes sixty-four items with one sync", ServerHandlesLargeBatch),
     ("server batch stores twenty items from seven representatives", ServerBatchStoresTwenty),
     ("server reports five non-interactable rejections", ServerReportsPartialRejection),
     ("server processes a store batch with one inventory sync", ServerProcessesStoreBatch),
     ("server ignores a repeated store operation id", ServerIgnoresRepeatedOperation),
-    ("client sends the absorbed item id", ClientSendsAbsorbedItemId),
+    ("server ignores empty store batches", ServerIgnoresEmptyBatch),
+    ("server rejects oversized store batches", ServerRejectsOversizedBatch),
+    ("server corrects prediction when target access is denied", AccessDenialSendsCorrection),
+
+    // 库存补丁
+    ("put patch rejects absorbed items on the server", PutPatchRejectsAbsorbedItem),
+    ("put patch waits for the item to be present", PutPatchWaitsForActualInsert),
+    ("remove patch waits for the item to leave the slot", RemovePatchWaitsForActualRemoval),
+    ("absorbed items cannot be replayed into a server inventory", AbsorbedItemReplayIsRejected),
+
+    // 压缩与取出补偿
+    ("taking one representative spends one stacked item", TakeRepresentativeUsesPlan),
     ("client compression keeps the slot available for consecutive items", ClientCompressionSupportsConsecutiveItems),
     ("server compression increments the authoritative count", ServerCompressionIncrementsCount),
     ("bulk compression absorbs every excess representative", BulkCompressionAbsorbsAllExcess),
     ("unchanged counts do not schedule another sync", UnchangedCountDoesNotResync),
     ("internal removal suppression is scoped to one item", InternalRemovalSuppressionIsScoped),
+
+    // 服务端单物品校验
+    ("server rejects attached pickups", ServerRejectsAttachedPickup),
+    ("server rejects items that cannot be deattached", ServerRejectsAttachedHoldable),
     ("server moves an authorized item and syncs both inventories", ServerMovesAuthorizedItem),
     ("server accepts an item already dropped by source synchronization", ServerAcceptsPreviouslyDroppedItem),
     ("server rejects a removed item", ServerRejectsRemovedItem),
@@ -70,6 +81,8 @@ if (failed > 0)
 }
 
 Console.WriteLine($"All {tests.Length} tests passed.");
+
+#region 数量规划
 
 static void StorePlanPreservesRepresentatives()
 {
@@ -114,6 +127,10 @@ static void TotalCountIncludesBoth()
     Assert.Equal(17, ConditionStorageState.GetTotalCount(10, 7));
 }
 
+#endregion
+
+#region 客户端批量上报
+
 static void EmptyBoxBatchIncludesAllPutItems()
 {
     var network = new TestGameNetwork();
@@ -139,6 +156,106 @@ static void EmptyBoxBatchIncludesAllPutItems()
     Assert.Equal((ushort)100, data.ItemIds[0]);
     Assert.Equal((ushort)131, data.ItemIds[^1]);
 }
+
+static void ClientSplitsOversizedBatch()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var storage = CreateStorage();
+    typeof(ConditionStorage).GetProperty("maxItemCount")!.SetValue(storage, 2048);
+    var inventory = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+
+    for (int i = 0; i < 1100; i++)
+    {
+        var item = CreateItem(storage, (ushort)(1000 + i));
+        inventory.Items.Add(item);
+        item.ParentInventory = inventory;
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
+    }
+
+    storage.Update(0.0f, new Camera());
+
+    Assert.Equal(2, network.Sent.Count);
+    Assert.Equal(StoreBatchRequest.MaxBatchSize, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).ItemIds.Length);
+    Assert.Equal(76, Assert.IsType<StoreBatchRequest>(network.Sent[1].Data).ItemIds.Length);
+    Assert.Equal(1UL, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).OperationId);
+    Assert.Equal(2UL, Assert.IsType<StoreBatchRequest>(network.Sent[1].Data).OperationId);
+}
+
+static void ClientHandlesHighThroughput()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+
+    for (int i = 0; i < 100; i++)
+    {
+        var item = CreateItem(storage, (ushort)(1000 + i));
+        inventory.Items.Add(item);
+        item.ParentInventory = inventory;
+        storage.OnPutItemDone(null, item, trackForNetwork: true);
+        Assert.Equal(7, inventory.Items.Count);
+    }
+
+    Assert.Equal(110, storage.currentItemCount);
+    storage.Update(0.0f, new Camera());
+    var request = Assert.Single(network.Sent);
+    Assert.Equal(100, Assert.IsType<StoreBatchRequest>(request.Data).ItemIds.Length);
+}
+
+static void ClientBatchesAbsorbedItemIds()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var storage = CreateStorage();
+    var first = CreateItem(storage, 2);
+    var second = CreateItem(storage, 3);
+
+    storage.TestPut(first);
+    storage.TestPut(second);
+    Assert.Equal(0, network.Sent.Count);
+
+    storage.Update(0.0f, new Camera());
+
+    var request = Assert.Single(network.Sent);
+    Assert.Equal("StoreBatch", request.Header.ToString());
+    var data = Assert.IsType<StoreBatchRequest>(request.Data);
+    Assert.Equal(1, data.ContainerId);
+    Assert.Equal(2, data.ItemIds.Length);
+    Assert.Equal((ushort)2, data.ItemIds[0]);
+    Assert.Equal((ushort)3, data.ItemIds[1]);
+}
+
+static void ClientSendsAbsorbedItemId()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var storage = CreateStorage();
+    var item = CreateItem(storage, 2);
+
+    storage.TestPut(item);
+    Assert.Equal(0, network.Sent.Count);
+    storage.Update(0.0f, new Camera());
+
+    var request = Assert.Single(network.Sent);
+    Assert.Equal("StoreBatch", request.Header.ToString());
+    var data = Assert.IsType<StoreBatchRequest>(request.Data);
+    Assert.Equal(1, data.ContainerId);
+    Assert.Equal(item.ID, data.ItemIds[0]);
+}
+
+#endregion
+
+#region 服务端批量接收
 
 static void EmptyBoxBatchAfterVanillaState()
 {
@@ -171,192 +288,6 @@ static void EmptyBoxBatchAfterVanillaState()
     Assert.Equal((ushort)8, target.Items[6].ID);
 }
 
-static void ClientSplitsOversizedBatch()
-{
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
-    var storage = CreateStorage();
-    typeof(ConditionStorage).GetProperty("maxItemCount")!.SetValue(storage, 2048);
-    var inventory = storage.itemInventory!;
-    storage.currentItemCount = 10;
-    FillPreservedItems(storage, 10);
-
-    for (int i = 0; i < 1100; i++)
-    {
-        var item = CreateItem(storage, (ushort)(1000 + i));
-        inventory.Items.Add(item);
-        item.ParentInventory = inventory;
-        storage.OnPutItemDone(null, item, trackForNetwork: true);
-    }
-
-    storage.Update(0.0f, new Camera());
-
-    Assert.Equal(2, network.Sent.Count);
-    Assert.Equal(StoreBatchRequest.MaxBatchSize, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).ItemIds.Length);
-    Assert.Equal(76, Assert.IsType<StoreBatchRequest>(network.Sent[1].Data).ItemIds.Length);
-    Assert.Equal(1UL, Assert.IsType<StoreBatchRequest>(network.Sent[0].Data).OperationId);
-    Assert.Equal(2UL, Assert.IsType<StoreBatchRequest>(network.Sent[1].Data).OperationId);
-}
-
-static void PutPatchRejectsAbsorbedItem()
-{
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
-    var storage = CreateStorage();
-    var item = CreateItem(storage, 2);
-    ConditionStorageAbsorbedItems.Mark(item);
-
-    bool run = InventoryPatches.PutItemPatch.Prefix(storage.itemInventory!, null, 0, item, true, out var state);
-
-    Assert.False(run);
-    Assert.True(state is null);
-}
-
-static void PutPatchWaitsForActualInsert()
-{
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
-    var storage = CreateStorage();
-    var inventory = storage.itemInventory!;
-    storage.currentItemCount = 10;
-    FillPreservedItems(storage, 10);
-    var item = CreateItem(storage, 20);
-
-    bool run = InventoryPatches.PutItemPatch.Prefix(inventory, null, 0, item, true, out var state);
-    Assert.True(run);
-    InventoryPatches.PutItemPatch.Postfix(state);
-    Assert.Equal(10, storage.currentItemCount);
-
-    inventory.Items.Add(item);
-    item.ParentInventory = inventory;
-    InventoryPatches.PutItemPatch.Postfix(state);
-    Assert.Equal(11, storage.currentItemCount);
-}
-
-static void RemovePatchWaitsForActualRemoval()
-{
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
-    var storage = CreateStorage();
-    var inventory = storage.itemInventory!;
-    storage.currentItemCount = 10;
-    FillPreservedItems(storage, 10);
-    var item = inventory.Items[0];
-
-    bool run = InventoryPatches.RemoveItemPatch.Prefix(inventory, out var state, item);
-    Assert.True(run);
-    InventoryPatches.RemoveItemPatch.Postfix(state);
-    Assert.Equal(10, storage.currentItemCount);
-
-    inventory.RemoveItem(item);
-    InventoryPatches.RemoveItemPatch.Postfix(state);
-    Assert.Equal(9, storage.currentItemCount);
-}
-
-static void AbsorbedItemReplayIsRejected()
-{
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
-    var storage = CreateStorage();
-    var inventory = storage.itemInventory!;
-    storage.currentItemCount = 10;
-    FillPreservedItems(storage, 10);
-    var absorbed = CreateItem(storage, 20);
-    inventory.Items.Add(absorbed);
-    absorbed.ParentInventory = inventory;
-
-    storage.OnPutItemDone(null);
-
-    Assert.True(ConditionStorageAbsorbedItems.Contains(absorbed));
-    Assert.False(ConditionStorageAbsorbedItems.CanPutOnServer(absorbed));
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
-    Assert.True(ConditionStorageAbsorbedItems.CanPutOnServer(absorbed));
-}
-
-static void AccessDenialSendsCorrection()
-{
-    var context = CreateServerContext(out var storage, out _, out var target, out var first, out var client);
-    client.Character!.AccessibleInventories.Remove(target);
-
-    ConditionStorageNetworkServer.HandleStoreBatch(
-        new StoreBatchRequest(1, 1, ImmutableArray.Create(first.ID)), client);
-
-    Assert.Equal(1, storage.SyncEventCount);
-    Assert.Equal(1, target.NetworkEventCount);
-}
-
-static void ServerRejectsAttachedPickup()
-{
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
-    item.PickableComponent = new Barotrauma.Items.Components.Pickable
-    {
-        IsAttached = true,
-        PickingDone = false
-    };
-
-    ConditionStorageNetworkServer.HandleStoreBatch(
-        new StoreBatchRequest(1, 1, ImmutableArray.Create(item.ID)), client);
-
-    Assert.False(target.Items.Contains(item));
-    Assert.True(source.Items.Contains(item));
-}
-
-static void ServerRejectsAttachedHoldable()
-{
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
-    item.HoldableComponent = new Barotrauma.Items.Components.Holdable { CanBeDeattachedResult = false };
-
-    ConditionStorageNetworkServer.HandleStoreBatch(
-        new StoreBatchRequest(1, 1, ImmutableArray.Create(item.ID)), client);
-
-    Assert.False(target.Items.Contains(item));
-    Assert.True(source.Items.Contains(item));
-}
-
-static void ServerIgnoresEmptyBatch()
-{
-    var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
-
-    ConditionStorageNetworkServer.HandleStoreBatch(
-        new StoreBatchRequest(1, 1, ImmutableArray<ushort>.Empty), client);
-
-    Assert.Equal(0, storage.SyncEventCount);
-    Assert.Equal(0, target.NetworkEventCount);
-}
-
-static void ServerRejectsOversizedBatch()
-{
-    var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
-    var ids = ImmutableArray.CreateRange(Enumerable.Repeat((ushort)0, StoreBatchRequest.MaxBatchSize + 1));
-
-    ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids), client);
-
-    Assert.Equal(0, storage.SyncEventCount);
-    Assert.Equal(0, target.NetworkEventCount);
-}
-
-static void ClientHandlesHighThroughput()
-{
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
-    var storage = CreateStorage();
-    var inventory = storage.itemInventory!;
-    storage.currentItemCount = 10;
-    FillPreservedItems(storage, 10);
-
-    for (int i = 0; i < 100; i++)
-    {
-        var item = CreateItem(storage, (ushort)(1000 + i));
-        inventory.Items.Add(item);
-        item.ParentInventory = inventory;
-        storage.OnPutItemDone(null, item, trackForNetwork: true);
-        Assert.Equal(7, inventory.Items.Count);
-    }
-
-    Assert.Equal(110, storage.currentItemCount);
-    storage.Update(0.0f, new Camera());
-    var request = Assert.Single(network.Sent);
-    Assert.Equal(100, Assert.IsType<StoreBatchRequest>(request.Data).ItemIds.Length);
-}
-
 static void ServerHandlesLargeBatch()
 {
     var context = CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
@@ -381,46 +312,6 @@ static void ServerHandlesLargeBatch()
     Assert.Equal(1, target.NetworkEventCount);
     Assert.Equal(1, source.NetworkEventCount);
     Assert.Equal(1, storage.SyncEventCount);
-}
-
-static void TakeRepresentativeUsesPlan()
-{
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
-    var storage = CreateStorage();
-    var inventory = storage.itemInventory!;
-    storage.currentItemCount = 10;
-    FillPreservedItems(storage, 10);
-    int spawnsBefore = Entity.Spawner.SpawnQueueCount;
-
-    inventory.RemoveItem(inventory.Items[0]);
-    storage.OnRemoveItemDone();
-
-    Assert.Equal(9, storage.currentItemCount);
-    Assert.Equal(spawnsBefore + 1, Entity.Spawner.SpawnQueueCount);
-}
-
-static void ClientBatchesAbsorbedItemIds()
-{
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
-    var storage = CreateStorage();
-    var first = CreateItem(storage, 2);
-    var second = CreateItem(storage, 3);
-
-    storage.TestPut(first);
-    storage.TestPut(second);
-    Assert.Equal(0, network.Sent.Count);
-
-    storage.Update(0.0f, new Camera());
-
-    var request = Assert.Single(network.Sent);
-    Assert.Equal("StoreBatch", request.Header.ToString());
-    var data = Assert.IsType<StoreBatchRequest>(request.Data);
-    Assert.Equal(1, data.ContainerId);
-    Assert.Equal(2, data.ItemIds.Length);
-    Assert.Equal((ushort)2, data.ItemIds[0]);
-    Assert.Equal((ushort)3, data.ItemIds[1]);
 }
 
 static void ServerBatchStoresTwenty()
@@ -523,23 +414,133 @@ static void ServerIgnoresRepeatedOperation()
     Assert.Equal(1, target.NetworkEventCount);
 }
 
-static void ClientSendsAbsorbedItemId()
+static void ServerIgnoresEmptyBatch()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
+
+    ConditionStorageNetworkServer.HandleStoreBatch(
+        new StoreBatchRequest(1, 1, ImmutableArray<ushort>.Empty), client);
+
+    Assert.Equal(0, storage.SyncEventCount);
+    Assert.Equal(0, target.NetworkEventCount);
+}
+
+static void ServerRejectsOversizedBatch()
+{
+    var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
+    var ids = ImmutableArray.CreateRange(Enumerable.Repeat((ushort)0, StoreBatchRequest.MaxBatchSize + 1));
+
+    ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids), client);
+
+    Assert.Equal(0, storage.SyncEventCount);
+    Assert.Equal(0, target.NetworkEventCount);
+}
+
+static void AccessDenialSendsCorrection()
+{
+    var context = CreateServerContext(out var storage, out _, out var target, out var first, out var client);
+    client.Character!.AccessibleInventories.Remove(target);
+
+    ConditionStorageNetworkServer.HandleStoreBatch(
+        new StoreBatchRequest(1, 1, ImmutableArray.Create(first.ID)), client);
+
+    Assert.Equal(1, storage.SyncEventCount);
+    Assert.Equal(1, target.NetworkEventCount);
+}
+
+#endregion
+
+#region 库存补丁
+
+static void PutPatchRejectsAbsorbedItem()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
     var storage = CreateStorage();
     var item = CreateItem(storage, 2);
+    ConditionStorageAbsorbedItems.Mark(item);
 
-    storage.TestPut(item);
-    Assert.Equal(0, network.Sent.Count);
-    storage.Update(0.0f, new Camera());
+    bool run = InventoryPatches.PutItemPatch.Prefix(storage.itemInventory!, null, 0, item, true, out var state);
 
-    var request = Assert.Single(network.Sent);
-    Assert.Equal("StoreBatch", request.Header.ToString());
-    var data = Assert.IsType<StoreBatchRequest>(request.Data);
-    Assert.Equal(1, data.ContainerId);
-    Assert.Equal(item.ID, data.ItemIds[0]);
+    Assert.False(run);
+    Assert.True(state is null);
+}
+
+static void PutPatchWaitsForActualInsert()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+    var item = CreateItem(storage, 20);
+
+    bool run = InventoryPatches.PutItemPatch.Prefix(inventory, null, 0, item, true, out var state);
+    Assert.True(run);
+    InventoryPatches.PutItemPatch.Postfix(state);
+    Assert.Equal(10, storage.currentItemCount);
+
+    inventory.Items.Add(item);
+    item.ParentInventory = inventory;
+    InventoryPatches.PutItemPatch.Postfix(state);
+    Assert.Equal(11, storage.currentItemCount);
+}
+
+static void RemovePatchWaitsForActualRemoval()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+    var item = inventory.Items[0];
+
+    bool run = InventoryPatches.RemoveItemPatch.Prefix(inventory, out var state, item);
+    Assert.True(run);
+    InventoryPatches.RemoveItemPatch.Postfix(state);
+    Assert.Equal(10, storage.currentItemCount);
+
+    inventory.RemoveItem(item);
+    InventoryPatches.RemoveItemPatch.Postfix(state);
+    Assert.Equal(9, storage.currentItemCount);
+}
+
+static void AbsorbedItemReplayIsRejected()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+    var absorbed = CreateItem(storage, 20);
+    inventory.Items.Add(absorbed);
+    absorbed.ParentInventory = inventory;
+
+    storage.OnPutItemDone(null);
+
+    Assert.True(ConditionStorageAbsorbedItems.Contains(absorbed));
+    Assert.False(ConditionStorageAbsorbedItems.CanPutOnServer(absorbed));
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    Assert.True(ConditionStorageAbsorbedItems.CanPutOnServer(absorbed));
+}
+
+#endregion
+
+#region 压缩与取出补偿
+
+static void TakeRepresentativeUsesPlan()
+{
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    storage.currentItemCount = 10;
+    FillPreservedItems(storage, 10);
+    int spawnsBefore = Entity.Spawner.SpawnQueueCount;
+
+    inventory.RemoveItem(inventory.Items[0]);
+    storage.OnRemoveItemDone();
+
+    Assert.Equal(9, storage.currentItemCount);
+    Assert.Equal(spawnsBefore + 1, Entity.Spawner.SpawnQueueCount);
 }
 
 static void ClientCompressionSupportsConsecutiveItems()
@@ -641,6 +642,38 @@ static void InternalRemovalSuppressionIsScoped()
     Assert.True(storage.TryConsumeInternalRemoval(first));
     Assert.False(storage.TryConsumeInternalRemoval(first));
     Assert.False(storage.TryConsumeInternalRemoval(second));
+}
+
+#endregion
+
+#region 服务端单物品校验
+
+static void ServerRejectsAttachedPickup()
+{
+    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    item.PickableComponent = new Barotrauma.Items.Components.Pickable
+    {
+        IsAttached = true,
+        PickingDone = false
+    };
+
+    ConditionStorageNetworkServer.HandleStoreBatch(
+        new StoreBatchRequest(1, 1, ImmutableArray.Create(item.ID)), client);
+
+    Assert.False(target.Items.Contains(item));
+    Assert.True(source.Items.Contains(item));
+}
+
+static void ServerRejectsAttachedHoldable()
+{
+    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    item.HoldableComponent = new Barotrauma.Items.Components.Holdable { CanBeDeattachedResult = false };
+
+    ConditionStorageNetworkServer.HandleStoreBatch(
+        new StoreBatchRequest(1, 1, ImmutableArray.Create(item.ID)), client);
+
+    Assert.False(target.Items.Contains(item));
+    Assert.True(source.Items.Contains(item));
 }
 
 static void ServerMovesAuthorizedItem()
@@ -746,6 +779,10 @@ static void ServerRejectsTargetSlot()
     Assert.True(ReferenceEquals(source, item.ParentInventory));
 }
 
+#endregion
+
+#region 测试辅助
+
 static ServerContext CreateServerContext(out ConditionStorage storage, out Inventory source,
     out ItemInventory target, out Item item, out Client client)
 {
@@ -838,3 +875,5 @@ static class Assert
         if (value) { throw new Exception("Expected false."); }
     }
 }
+
+#endregion

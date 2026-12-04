@@ -59,6 +59,10 @@ internal static class InventorySlotHooks
         cachedEmptyIndicatorSprite = null;
     }
 
+    /// <summary>
+    /// 把原版私有的指示器绘制方法绑定成委托，只在加载时创建一次。
+    /// </summary>
+    /// <returns>绑定成功的委托；找不到方法或绑定失败时返回 null。</returns>
     private static Action<SpriteBatch, Inventory, Sprite, Sprite, Rectangle, float, bool>? CreateDrawItemStateIndicatorDelegate()
     {
         MethodInfo? method = AccessTools.Method(typeof(Inventory), "DrawItemStateIndicator",
@@ -77,6 +81,11 @@ internal static class InventorySlotHooks
         }
     }
 
+    /// <summary>
+    /// 取当前堆叠物品的图标，优先使用物品栏图标。
+    /// </summary>
+    /// <param name="conditionStorage">要取图标的存储组件。</param>
+    /// <returns>堆叠物品的图标；槽位为空时返回 null。</returns>
     private static Sprite? GetTargetSprite(ConditionStorage conditionStorage)
     {
         Item? stackedItem = conditionStorage.GetStackedItem();
@@ -88,6 +97,13 @@ internal static class InventorySlotHooks
     /// <summary>
     /// 绘制背包槽位的前景时被调用。
     /// </summary>
+    /// <param name="spriteBatch">当前绘制批次。</param>
+    /// <param name="inventory">槽位所属的库存。</param>
+    /// <param name="slot">槽位的可视状态。</param>
+    /// <param name="item">槽位里的物品。</param>
+    /// <param name="slotIndex">槽位索引。</param>
+    /// <param name="drawItem">原版是否已经绘制物品本身。</param>
+    /// <param name="type">槽位类型。</param>
     internal static void OnDrawSlotForeground(SpriteBatch spriteBatch, Inventory inventory, VisualSlot slot,
         Item item, int slotIndex, bool drawItem, InvSlotType type)
     {
@@ -184,6 +200,10 @@ internal static class InventorySlotHooks
     /// <summary>
     /// 创建背包槽位中物品的提示框时被调用。
     /// </summary>
+    /// <param name="tooltip">原版已经拼好的提示文本，堆叠数量追加在末尾。</param>
+    /// <param name="item">槽位里的物品。</param>
+    /// <param name="itemsInSlot">槽位里的全部物品。</param>
+    /// <param name="character">查看提示框的角色。</param>
     internal static void OnItemSlotGetTooltip(ref LocalizedString tooltip, Item item, IEnumerable<Item> itemsInSlot, Character character)
     {
         if (item == null) { return; }
@@ -200,6 +220,11 @@ internal static class InventorySlotHooks
     /// <summary>
     /// 把当前被堆叠物品的图标画在容器上方。
     /// </summary>
+    /// <param name="spriteBatch">当前绘制批次。</param>
+    /// <param name="slot">槽位的可视状态。</param>
+    /// <param name="item">槽位里的物品。</param>
+    /// <param name="conditionStorage">物品上的存储组件。</param>
+    /// <param name="rect">槽位的绘制区域。</param>
     private static void DrawStackedItemIcon(SpriteBatch spriteBatch, VisualSlot slot, Item item,
         ConditionStorage conditionStorage, Rectangle rect)
     {
@@ -234,6 +259,12 @@ internal static class InventorySlotHooks
     /// <summary>
     /// 绘制和原版给容器物品一样的状态指示器，只是里面表示的是堆叠数量而不是容器内物品的磨损度。
     /// </summary>
+    /// <param name="spriteBatch">当前绘制批次。</param>
+    /// <param name="inventory">槽位所属的库存。</param>
+    /// <param name="indicatorSprite">指示器底图。</param>
+    /// <param name="emptyIndicatorSprite">指示器为空时的贴图。</param>
+    /// <param name="containedIndicatorArea">指示器的绘制区域。</param>
+    /// <param name="containedState">指示器表示的占比，取值零到一。</param>
     private static void DrawItemStateIndicator(SpriteBatch spriteBatch, Inventory inventory,
         Sprite indicatorSprite, Sprite emptyIndicatorSprite, Rectangle containedIndicatorArea, float containedState)
     {
