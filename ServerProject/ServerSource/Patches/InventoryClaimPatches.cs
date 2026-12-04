@@ -28,20 +28,10 @@ internal static class InventoryClaimPatches
     [HarmonyPatch]
     internal static class ServerEventReadPatch
     {
-        /// <summary>
-        /// 定位原版服务端读取客户端库存声明的方法。
-        /// </summary>
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Inventory), "ServerEventRead",
                 [typeof(IReadMessage), typeof(Client)]);
 
-        /// <summary>
-        /// 存储库存不接受客户端声明，直接回发权威状态。
-        /// </summary>
-        /// <param name="__instance">收到声明的库存。</param>
-        /// <param name="msg">客户端发来的库存声明消息。</param>
-        /// <param name="sender">发送声明的客户端。</param>
-        /// <returns>库存不属于存储组件时返回 true，让原版继续处理。</returns>
         public static bool Prefix(Inventory __instance, IReadMessage msg, Client sender)
         {
             ConditionStorage? target = ConditionStorage.GetFromInventory(__instance);
@@ -51,9 +41,31 @@ internal static class InventoryClaimPatches
             List<ushort>[] claimedItemIds = new List<ushort>[__instance.Capacity];
             __instance.SharedRead(msg, claimedItemIds, out _);
 
+            // 声明与权威状态一致时不需要校正。每次正常的放入或取出都会带来一条声明，
+            // 无条件回发两条事件会把服务端事件队列堆到告警线以上。
+            if (MatchesAuthoritativeState(__instance, claimedItemIds)) { return false; }
+
             target.SyncItemCount();
             __instance.CreateNetworkEvent();
             return false;
+        }
+
+        private static bool MatchesAuthoritativeState(Inventory inventory, List<ushort>[] claimedItemIds)
+        {
+            for (int slotIndex = 0; slotIndex < inventory.Capacity; slotIndex++)
+            {
+                List<ushort>? claimed = claimedItemIds[slotIndex];
+                if (claimed == null) { return false; }
+
+                int authoritativeCount = 0;
+                foreach (Item item in inventory.GetItemsAt(slotIndex))
+                {
+                    authoritativeCount++;
+                    if (!claimed.Contains(item.ID)) { return false; }
+                }
+                if (authoritativeCount != claimed.Count) { return false; }
+            }
+            return true;
         }
     }
 }

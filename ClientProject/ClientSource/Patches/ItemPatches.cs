@@ -19,18 +19,11 @@ internal static class ItemPatches
     [HarmonyPatch]
     internal static class DropPatch
     {
-        /// <summary>
-        /// 定位原版物品丢弃方法。
-        /// </summary>
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Item), nameof(Item.Drop),
                 [typeof(Character), typeof(bool), typeof(bool), typeof(bool)]);
 
-        /// <summary>
-        /// 在原版丢弃之前记录取出，此时物品仍然位于堆叠槽位里。
-        /// </summary>
-        /// <param name="__instance">被丢弃的物品。</param>
-        /// <param name="dropper">执行丢弃的角色；服务端下发校正时为 null。</param>
+        /// <summary>在原版丢弃之前记录取出，此时物品仍然位于堆叠槽位里。</summary>
         public static void Prefix(Item __instance, Character? dropper)
         {
             if (GameMain.NetworkMember is not { IsClient: true }) { return; }

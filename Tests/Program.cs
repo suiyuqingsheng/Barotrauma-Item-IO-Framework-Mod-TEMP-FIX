@@ -133,9 +133,7 @@ static void TotalCountIncludesBoth()
 
 static void EmptyBoxBatchIncludesAllPutItems()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
 
@@ -159,9 +157,7 @@ static void EmptyBoxBatchIncludesAllPutItems()
 
 static void ClientSplitsOversizedBatch()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     typeof(ConditionStorage).GetProperty("maxItemCount")!.SetValue(storage, 2048);
     var inventory = storage.itemInventory!;
@@ -187,9 +183,7 @@ static void ClientSplitsOversizedBatch()
 
 static void ClientHandlesHighThroughput()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -212,9 +206,7 @@ static void ClientHandlesHighThroughput()
 
 static void ClientBatchesAbsorbedItemIds()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     var first = CreateItem(storage, 2);
     var second = CreateItem(storage, 3);
@@ -236,9 +228,7 @@ static void ClientBatchesAbsorbedItemIds()
 
 static void ClientSendsAbsorbedItemId()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     var item = CreateItem(storage, 2);
 
@@ -259,7 +249,7 @@ static void ClientSendsAbsorbedItemId()
 
 static void EmptyBoxBatchAfterVanillaState()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
     var ids = ImmutableArray.CreateBuilder<ushort>();
     ids.Add(first.ID);
     for (ushort id = 3; id <= 33; id++)
@@ -290,7 +280,7 @@ static void EmptyBoxBatchAfterVanillaState()
 
 static void ServerHandlesLargeBatch()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
     var ids = ImmutableArray.CreateBuilder<ushort>();
     ids.Add(first.ID);
     for (ushort id = 1000; id < 1064; id++)
@@ -316,7 +306,7 @@ static void ServerHandlesLargeBatch()
 
 static void ServerBatchStoresTwenty()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     var target = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -346,7 +336,7 @@ static void ServerBatchStoresTwenty()
 
 static void ServerReportsPartialRejection()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     Plugin.DebugConsole.Warnings.Clear();
     var storage = CreateStorage();
     var target = storage.itemInventory!;
@@ -378,7 +368,7 @@ static void ServerReportsPartialRejection()
 
 static void ServerProcessesStoreBatch()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
     var second = CreateItem(storage, 3);
     source.Items.Add(second);
     second.ParentInventory = source;
@@ -397,7 +387,7 @@ static void ServerProcessesStoreBatch()
 
 static void ServerIgnoresRepeatedOperation()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out var first, out var client);
     var second = CreateItem(storage, 3);
     source.Items.Add(second);
     second.ParentInventory = source;
@@ -416,7 +406,7 @@ static void ServerIgnoresRepeatedOperation()
 
 static void ServerIgnoresEmptyBatch()
 {
-    var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
+    CreateServerContext(out var storage, out _, out var target, out _, out var client);
 
     ConditionStorageNetworkServer.HandleStoreBatch(
         new StoreBatchRequest(1, 1, ImmutableArray<ushort>.Empty), client);
@@ -427,7 +417,7 @@ static void ServerIgnoresEmptyBatch()
 
 static void ServerRejectsOversizedBatch()
 {
-    var context = CreateServerContext(out var storage, out _, out var target, out _, out var client);
+    CreateServerContext(out var storage, out _, out var target, out _, out var client);
     var ids = ImmutableArray.CreateRange(Enumerable.Repeat((ushort)0, StoreBatchRequest.MaxBatchSize + 1));
 
     ConditionStorageNetworkServer.HandleStoreBatch(new StoreBatchRequest(1, 1, ids), client);
@@ -438,7 +428,7 @@ static void ServerRejectsOversizedBatch()
 
 static void AccessDenialSendsCorrection()
 {
-    var context = CreateServerContext(out var storage, out _, out var target, out var first, out var client);
+    CreateServerContext(out var storage, out _, out var target, out var first, out var client);
     client.Character!.AccessibleInventories.Remove(target);
 
     ConditionStorageNetworkServer.HandleStoreBatch(
@@ -454,7 +444,7 @@ static void AccessDenialSendsCorrection()
 
 static void PutPatchRejectsAbsorbedItem()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     var item = CreateItem(storage, 2);
     ConditionStorageAbsorbedItems.Mark(item);
@@ -467,7 +457,7 @@ static void PutPatchRejectsAbsorbedItem()
 
 static void PutPatchWaitsForActualInsert()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -487,7 +477,7 @@ static void PutPatchWaitsForActualInsert()
 
 static void RemovePatchWaitsForActualRemoval()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -506,7 +496,7 @@ static void RemovePatchWaitsForActualRemoval()
 
 static void AbsorbedItemReplayIsRejected()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -529,7 +519,7 @@ static void AbsorbedItemReplayIsRejected()
 
 static void TakeRepresentativeUsesPlan()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -545,9 +535,7 @@ static void TakeRepresentativeUsesPlan()
 
 static void ClientCompressionSupportsConsecutiveItems()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     storage.currentItemCount = 10;
     FillPreservedItems(storage, 10);
@@ -574,9 +562,7 @@ static void ClientCompressionSupportsConsecutiveItems()
 
 static void ServerCompressionIncrementsCount()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    var network = SetupServer();
     var storage = CreateStorage();
     storage.currentItemCount = 10;
     FillPreservedItems(storage, 10);
@@ -593,9 +579,7 @@ static void ServerCompressionIncrementsCount()
 
 static void BulkCompressionAbsorbsAllExcess()
 {
-    var network = new TestGameNetwork();
-    Plugin.GameNetwork = network;
-    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    var network = SetupClient();
     var storage = CreateStorage();
     var inventory = storage.itemInventory!;
     storage.currentItemCount = 10;
@@ -617,7 +601,7 @@ static void BulkCompressionAbsorbsAllExcess()
 
 static void UnchangedCountDoesNotResync()
 {
-    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    SetupServer();
     var storage = CreateStorage();
     storage.currentItemCount = 10;
 
@@ -650,7 +634,7 @@ static void InternalRemovalSuppressionIsScoped()
 
 static void ServerRejectsAttachedPickup()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     item.PickableComponent = new Barotrauma.Items.Components.Pickable
     {
         IsAttached = true,
@@ -666,7 +650,7 @@ static void ServerRejectsAttachedPickup()
 
 static void ServerRejectsAttachedHoldable()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     item.HoldableComponent = new Barotrauma.Items.Components.Holdable { CanBeDeattachedResult = false };
 
     ConditionStorageNetworkServer.HandleStoreBatch(
@@ -678,7 +662,7 @@ static void ServerRejectsAttachedHoldable()
 
 static void ServerMovesAuthorizedItem()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out var item, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out var item, out var client);
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
 
     Assert.True(target.Items.Contains(item));
@@ -689,7 +673,7 @@ static void ServerMovesAuthorizedItem()
 
 static void ServerAcceptsPreviouslyDroppedItem()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     item.ParentInventory = null;
     item.PreviousParentInventory = source;
 
@@ -701,7 +685,7 @@ static void ServerAcceptsPreviouslyDroppedItem()
 
 static void ServerRejectsRemovedItem()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     item.Removed = true;
 
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
@@ -712,7 +696,7 @@ static void ServerRejectsRemovedItem()
 
 static void ServerRejectsQueuedItem()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     item.IsInRemoveQueue = true;
 
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
@@ -723,7 +707,7 @@ static void ServerRejectsQueuedItem()
 
 static void ServerRejectsDifferentPrefab()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out _, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out _, out var client);
     var item = CreateItem(storage, 2, new ItemPrefab("other"));
     source.Items.Add(item);
     item.ParentInventory = source;
@@ -736,7 +720,7 @@ static void ServerRejectsDifferentPrefab()
 
 static void ServerRejectsTargetAccess()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     client.Character!.AccessibleInventories.Remove(target);
 
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
@@ -747,7 +731,7 @@ static void ServerRejectsTargetAccess()
 
 static void ServerRejectsInteractAccess()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     client.Character!.InteractableItems.Clear();
 
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
@@ -758,7 +742,7 @@ static void ServerRejectsInteractAccess()
 
 static void ServerRejectsFullStack()
 {
-    var context = CreateServerContext(out var storage, out var source, out var target, out var item, out var client);
+    CreateServerContext(out var storage, out var source, out var target, out var item, out var client);
     storage.currentItemCount = 1024;
 
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
@@ -769,7 +753,7 @@ static void ServerRejectsFullStack()
 
 static void ServerRejectsTargetSlot()
 {
-    var context = CreateServerContext(out _, out var source, out var target, out var item, out var client);
+    CreateServerContext(out _, out var source, out var target, out var item, out var client);
     target.RejectPut = true;
 
     ConditionStorageNetworkServer.HandleStoreItem(new StoreItemRequest(1, item.ID), client);
@@ -783,7 +767,7 @@ static void ServerRejectsTargetSlot()
 
 #region 测试辅助
 
-static ServerContext CreateServerContext(out ConditionStorage storage, out Inventory source,
+static void CreateServerContext(out ConditionStorage storage, out Inventory source,
     out ItemInventory target, out Item item, out Client client)
 {
     storage = CreateStorage();
@@ -798,7 +782,22 @@ static ServerContext CreateServerContext(out ConditionStorage storage, out Inven
     character.AccessibleInventories.Add(source);
     character.InteractableItems.Add(item);
     client = new Client { Character = character };
-    return default;
+}
+
+static TestGameNetwork SetupClient()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsClient = true };
+    return network;
+}
+
+static TestGameNetwork SetupServer()
+{
+    var network = new TestGameNetwork();
+    Plugin.GameNetwork = network;
+    GameMain.NetworkMember = new NetworkMember { IsServer = true };
+    return network;
 }
 
 static ConditionStorage CreateStorage()
@@ -839,8 +838,6 @@ static Item CreateItem(ConditionStorage storage, ushort id, ItemPrefab? prefab =
     Entity.Register(item);
     return item;
 }
-
-readonly record struct ServerContext;
 
 static class Assert
 {

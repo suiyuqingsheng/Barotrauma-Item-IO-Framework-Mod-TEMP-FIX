@@ -103,6 +103,7 @@ namespace Barotrauma
         public ItemInventory? OwnInventory { get; set; }
         public bool IsInRemoveQueue { get; set; }
         public bool IsStuckInHandSlot { get; set; }
+        public float PositionUpdateInterval { get; set; } = float.PositiveInfinity;
         public int Quality { get; set; }
         public float Condition { get; set; } = 100.0f;
         public ConditionStorage? Component { get; set; }

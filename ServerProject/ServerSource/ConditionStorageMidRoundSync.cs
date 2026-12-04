@@ -13,10 +13,6 @@ namespace ItemIOFramework;
 /// </remarks>
 internal static class ConditionStorageMidRoundSync
 {
-    /// <summary>
-    /// 客户端加入回合并与服务端同步完成后调用。
-    /// </summary>
-    /// <param name="client">刚刚加入回合的客户端。</param>
     internal static void OnClientJoinedRound(Client client)
     {
         foreach (Item item in Item.ItemList)
@@ -26,7 +22,7 @@ internal static class ConditionStorageMidRoundSync
             ConditionStorage? storage = item.GetComponent<ConditionStorage>();
             if (storage == null) { continue; }
 
-            storage.SyncItemCount();
+            storage.SyncItemCount(force: true);
             storage.itemInventory?.CreateNetworkEvent();
         }
     }

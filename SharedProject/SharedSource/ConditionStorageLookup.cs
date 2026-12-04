@@ -14,21 +14,11 @@ namespace ItemIOFramework;
 /// </remarks>
 internal static class ConditionStorageLookup
 {
-    /// <summary>
-    /// 表示"该物品没有存储组件"的哨兵值。
-    /// </summary>
+    // 表示"该物品没有存储组件"的哨兵值
     private static readonly object noStorage = new();
 
-    /// <summary>
-    /// 物品到存储组件或哨兵值的弱引用映射。
-    /// </summary>
     private static readonly ConditionalWeakTable<Item, object> storageByItem = [];
 
-    /// <summary>
-    /// 从库存所有者上查找存储组件；角色库存和地面物品返回 null。
-    /// </summary>
-    /// <param name="inventory">任意库存实例。</param>
-    /// <returns>库存所属物品的存储组件；库存不属于物品或物品没有该组件时返回 null。</returns>
     public static ConditionStorage? GetFromInventory(Inventory inventory)
     {
         if (inventory.Owner is not Item parentItem) { return null; }
@@ -43,8 +33,5 @@ internal static class ConditionStorageLookup
         return storage;
     }
 
-    /// <summary>
-    /// 清空所有缓存；插件卸载时调用，避免静态表继续持有物品。
-    /// </summary>
     public static void Clear() => storageByItem.Clear();
 }
