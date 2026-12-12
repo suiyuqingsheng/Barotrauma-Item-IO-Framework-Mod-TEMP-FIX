@@ -2,9 +2,8 @@ using Barotrauma;
 using Barotrauma.Items.Components;
 using Barotrauma.Networking;
 using Microsoft.Xna.Framework;
-using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace ItemIOFramework;
 
@@ -16,11 +15,35 @@ namespace ItemIOFramework;
 /// 该组件通过 <see cref="Barotrauma.Plugins.IItemComponentRegistrar"/> 注册到游戏，
 /// 正因如此内容包里才能使用 <c>&lt;ConditionStorage /&gt;</c> 元素。
 /// <br/><br/>
-/// 数量通过游戏自带的物品组件状态事件同步，客户端与服务端各自实现
-/// <see cref="IServerSerializable"/> 的对应方法。
+/// 数量不变量：实际总量 = <see cref="currentItemCount"/> + 堆叠槽位中的实体数量。
+/// <see cref="currentItemCount"/> 只保存不占用实体槽位的部分，槽位始终保留若干代表物品。
+/// 槽位读写与压缩补偿在 <see cref="ConditionStorage"/> 的另一部分里实现。
 /// </remarks>
-public partial class ConditionStorage : ItemComponent, IServerSerializable
+public partial class ConditionStorage(Item item, ContentXElement element) : ItemComponent(item, element), IServerSerializable
 {
+    /// <summary>
+    /// 只能被消费一次的物品标记集合。
+    /// </summary>
+    /// <remarks>
+    /// 本地取出标记和内部压缩标记都遵循同一套规则：标记必须在所有分支上被消费，
+    /// 否则会滞留下来让之后的移除被误判；匹配不上时顺手清掉已经销毁的物品，
+    /// 避免集合长期持有它们、让已删除的物品无法被回收。
+    /// </remarks>
+    private sealed class ItemMarkerSet
+    {
+        private readonly HashSet<Item> items = [];
+
+        public void Add(Item item) => items.Add(item);
+
+        public bool Consume(Item item)
+        {
+            if (items.Remove(item)) { return true; }
+
+            items.RemoveWhere(static markedItem => markedItem.Removed);
+            return false;
+        }
+    }
+
     [Serialize(0, IsPropertySaveable.No, description: "同一物品的 ItemContainer 组件中用于堆叠的槽位索引")]
     public int slotIndex { get; private set; }
 
@@ -42,255 +65,188 @@ public partial class ConditionStorage : ItemComponent, IServerSerializable
     [Serialize(0.1f, IsPropertySaveable.No, description: "图标的垂直偏移，向下为正")]
     public float iconShiftY { get; private set; }
 
+    /// <summary>不占用槽位实体的堆叠数量；实际总量还需加上槽位中保留的代表物品。</summary>
     [Editable(MinValueInt = 0, MaxValueInt = int.MaxValue), Serialize(0, IsPropertySaveable.Yes, description: "当前的物品数量")]
-    // 驼峰命名是为了兼容存档
+    // 属性名沿用旧版的小驼峰写法，改名会让旧存档读不出数量
     public int currentItemCount
     {
-        get => _currentItemCount;
+        get => itemCount;
         // 读取存档时由游戏赋值
-        set => SetItemCount(value, false);
+        set => SetItemCount(value);
     }
 
+    /// <summary>当前堆叠物品的预制体标识，空值表示尚未确定堆叠物品。</summary>
     [Editable, Serialize("", IsPropertySaveable.Yes, description: "当前堆叠的物品")]
     public Identifier ItemIdentifier
     {
         get => itemType?.Identifier ?? Identifier.Empty;
-        set
-        {
-            if (value.IsEmpty)
-            {
-                itemType = null;
-            }
-            else
-            {
-                itemType = ItemPrefab.Find("", value);
-            }
-        }
+        set => itemType = value.IsEmpty ? null : ItemPrefab.Find("", value);
     }
 
     [Editable(MinValueInt = 0, MaxValueInt = Quality.MaxQuality), Serialize(0, IsPropertySaveable.Yes, description: "当前堆叠物品的品质")]
     public int QualityStacked { get; set; }
 
+    /// <summary>生成代表物品时使用的磨损度；NaN 表示由原版按默认值生成。</summary>
     [Editable, Serialize(float.NaN, IsPropertySaveable.Yes, description: "当前堆叠物品的磨损度")]
     public float ConditionStacked { get; set; }
 
-    /// <summary>
-    /// 当前被堆叠物品的原型。
-    /// </summary>
     public ItemPrefab? itemType;
 
-    private int _currentItemCount;
+    private int itemCount;
 
-    /// <summary>
-    /// 缓存下来的 ItemContainer 组件。
-    /// </summary>
-    private ItemContainer? _itemContainer;
+    private ItemContainer? cachedItemContainer;
 
-    /// <summary>
-    /// 堆叠槽位索引无效并已报告过时置位，避免同一条错误被反复记录。
-    /// </summary>
-    private bool invalidSlotIndexReported;
+    // 原版组件列表创建后不再变化；缺失结果也必须缓存，否则每帧都会重复字典查找
+    private bool itemContainerLookupDone;
 
-    /// <summary>
-    /// 组件正在移除物品时置位，避免移除后立刻又生成一个替代物品。
-    /// </summary>
-    public bool flag_remove_no_spawn;
+    // 上一次创建数量事件时的计数数量，用来跳过内容完全相同的重复事件
+    private int lastSyncedCount = int.MinValue;
 
-    public ConditionStorage(Item item, ContentXElement element) : base(item, element) { }
+    // 本机玩家发起的取出；只有这些移除才允许客户端做本地数量预测
+    private readonly ItemMarkerSet pendingLocalTakes = new();
 
+    // 表示"该物品没有存储组件"的哨兵值
+    private static readonly object noStorage = new();
+
+    private static readonly ConditionalWeakTable<Item, object> storageByItem = [];
+
+    /// <summary>当前物品自身拥有的库存；角色库存或世界地面不会返回这里。</summary>
     public ItemInventory? itemInventory => Item.OwnInventory;
 
-    /// <summary>
-    /// 物品自身的 ItemContainer 组件。
-    /// </summary>
     /// <remarks>
     /// 物品的组件列表在创建之后就不会再变化，所以这里只查找一次并缓存下来。
-    /// <see cref="Item.GetComponent{T}"/> 内部用的是 LINQ，会产生一次额外的内存分配，
+    /// <see cref="Item.GetComponent{T}"/> 每次调用都要做一次按类型的字典查找，
     /// 而这个属性在客户端绘制槽位时每帧都会被访问。
     /// </remarks>
     public ItemContainer? itemContainer
     {
         get
         {
-            _itemContainer ??= Item.GetComponent<ItemContainer>();
-            return _itemContainer;
+            if (!itemContainerLookupDone)
+            {
+                cachedItemContainer = Item.GetComponent<ItemContainer>();
+                itemContainerLookupDone = true;
+            }
+            return cachedItemContainer;
         }
     }
 
     public bool IsStackFull => currentItemCount >= maxItemCount;
-    public bool IsStackEmpty => currentItemCount <= 0;
 
-    /// <summary>
-    /// 把当前物品数量发给客户端。只在服务端有效，客户端上不做任何事。
-    /// </summary>
-    public void SyncItemCount()
+    /// <summary>从库存所有者上查找存储组件；角色库存和地面物品返回 null。</summary>
+    /// <remarks>
+    /// 物品的组件列表在创建之后就不会再变化，所以查找结果可以一直缓存到物品销毁。
+    /// 弱引用表保证缓存不会延长物品的生命周期；"没有存储组件"也用哨兵对象记下来，
+    /// 这样没有该组件的物品同样只需要查一次。库存写入、移除、交换与丢弃都会走到这里，
+    /// 缓存命中时只剩一次弱表查询。
+    /// </remarks>
+    public static ConditionStorage? GetFromInventory(Inventory inventory)
     {
-        CreateSyncItemCountEvent();
+        if (inventory.Owner is not Item parentItem) { return null; }
+
+        if (storageByItem.TryGetValue(parentItem, out object? cached))
+        {
+            return cached as ConditionStorage;
+        }
+
+        ConditionStorage? storage = parentItem.GetComponent<ConditionStorage>();
+        storageByItem.AddOrUpdate(parentItem, storage is null ? noStorage : storage);
+        return storage;
     }
 
+    /// <summary>清空组件查找缓存；插件卸载时调用，避免静态表继续持有游戏对象。</summary>
+    public static void ClearLookup() => storageByItem.Clear();
+
+    /// <summary>把当前物品数量发给客户端。只在服务端有效，客户端上不做任何事。</summary>
+    /// <remarks>
+    /// 数量没有变化时不再重复创建事件。校正路径（拒绝客户端库存声明、拒绝越权请求）
+    /// 每次都会走到这里，重复的事件只会堆积在服务端事件队列里拖慢全体客户端的同步。
+    /// </remarks>
+    public void SyncItemCount(bool force = false)
+    {
+        if (!force && currentItemCount == lastSyncedCount) { return; }
+
+        CreateSyncItemCountEvent();
+        lastSyncedCount = currentItemCount;
+    }
+
+    /// <summary>平台相关的数量事件发送；仅服务端项目提供实现。</summary>
     partial void CreateSyncItemCountEvent();
 
     public override void Update(float deltaTime, Camera cam)
     {
         base.Update(deltaTime, cam);
         SyncItemCount();
+        UpdateProjectSpecific(deltaTime);
         IsActive = false;
     }
 
-    private void SetItemCount(int value, bool is_network_event = false)
+    /// <summary>平台相关的帧末处理；客户端用于刷新批量放入消息。</summary>
+    partial void UpdateProjectSpecific(float deltaTime);
+
+    /// <remarks>
+    /// 只有服务端是数量的权威方，需要把变化发给客户端；客户端的本地预测值和
+    /// 服务端下发的事件值都不需要回发。
+    /// </remarks>
+    private void SetItemCount(int value)
     {
-        if (is_network_event || GameMain.NetworkMember == null || GameMain.NetworkMember.IsServer)
-        // 权威数量。如果是服务端，之后还需要把它发给客户端。
-        {
-            if (value != _currentItemCount)
-            {
-                OnCountActualChanged();
-            }
-        }
-        // 预测数量，之后会被服务端的值重置。
-        else
-        {
-            if (value != _currentItemCount)
-            {
-                OnCountPredictionChanged();
-            }
-        }
-        _currentItemCount = value;
+        if (value == itemCount) { return; }
+
+        itemCount = value;
         IsActive = true;
     }
 
-    partial void OnCountActualChanged();
-    partial void OnCountPredictionChanged();
+    /// <summary>客户端成功放入一个物品后的平台钩子；空箱时的前 7 个代表物品也必须上报。</summary>
+    partial void OnItemPut(Item item);
 
-    /// <summary>
-    /// 容器槽位中保持可见的物品数量。其余的物品只计数，不实际显示。
-    /// </summary>
-    public static int SlotPreserveCount(ItemPrefab prefab, Inventory inventory, ItemContainer container, int slot_index)
+    /// <summary>客户端玩家真实取走一个物品后调用。</summary>
+    /// <remarks>
+    /// 只有玩家自己发起的取出才应该上报。服务端下发的库存校正同样会走
+    /// <see cref="Item.Drop"/>，但那时没有丢弃者，不能算作取出。
+    /// </remarks>
+    public void OnItemTaken(Item item)
     {
-        int resolved_stack_size = Math.Min(Math.Min(prefab.GetMaxStackSize(inventory), container.GetMaxStackSize(slot_index)), Inventory.MaxPossibleStackSize);
-        if (resolved_stack_size <= 1)
-        {
-            return 1;
-        }
-        else
-        {
-            return resolved_stack_size - 1;
-        }
-    }
-
-    public static ConditionStorage? GetFromInventory(Inventory inventory)
-    {
-        if (inventory.Owner is Item parentItem)
-        {
-            return parentItem.GetComponent<ConditionStorage>();
-        }
-        else
-        {
-            return null;
-        }
+        pendingLocalTakes.Add(item);
+        ReportItemTaken(item);
     }
 
     /// <summary>
-    /// 当前存放在堆叠槽位里的物品。
+    /// 这次移除是否要执行取出补偿。
     /// </summary>
-    public IReadOnlyList<Item> GetSlotItems()
+    /// <remarks>
+    /// 服务端和单机是数量的权威方，任何移除都要处理。客户端只处理本机玩家发起的取出：
+    /// 服务端下发的库存变更（例如机器消耗、库存校正）已经由权威数量事件决定数量，
+    /// 客户端再本地减一次就会和权威值错开，而且客户端无法补回代表物品
+    /// （生成队列在客户端是空操作），错开之后只能等下一次数量变化才被纠正。
+    /// </remarks>
+    public bool ShouldHandleRemoval(Item item)
     {
-        ItemInventory? inventory = itemInventory;
-        if (inventory == null) { return Array.Empty<Item>(); }
+        if (GameMain.NetworkMember is not { IsClient: true }) { return true; }
 
-        if (slotIndex < 0 || slotIndex >= inventory.Capacity)
-        {
-            if (!invalidSlotIndexReported)
-            {
-                invalidSlotIndexReported = true;
-                Plugin.DebugConsole.ThrowError($"ConditionStorage of {Item.Prefab.Identifier} specified index {slotIndex} out of {inventory.Capacity}!");
-            }
-            return Array.Empty<Item>();
-        }
-
-        // 这里拿到的是槽位本身的活动列表，不需要再复制一份
-        IEnumerable<Item> slotItems = inventory.GetItemsAt(slotIndex);
-        return slotItems as IReadOnlyList<Item> ?? slotItems.ToArray();
+        return pendingLocalTakes.Consume(item);
     }
+
+    /// <summary>平台相关的取出上报；仅客户端项目提供实现。</summary>
+    partial void ReportItemTaken(Item item);
 
     /// <summary>
-    /// 当前被堆叠的物品，槽位为空时返回 null。
+    /// 把物品排进本箱子的批量放入请求，由服务端完成移动；仅客户端项目提供实现。
     /// </summary>
-    public Item? GetStackedItem()
-    {
-        foreach (Item item in GetSlotItems())
-        {
-            return item;
-        }
-        return null;
-    }
+    /// <remarks>
+    /// 联网客户端不能用本地放入来转移物品：本地移动不会通知来源库存，
+    /// 服务端对来源库存的陈旧状态会把物品加回去，客户端数量却不会跟着回退。
+    /// </remarks>
+    public void RequestStore(Item item) => QueueStoreRequest(item);
 
-    public bool SlotContains(Item item)
-    {
-        foreach (Item slotItem in GetSlotItems())
-        {
-            if (slotItem == item) { return true; }
-        }
-        return false;
-    }
+    partial void QueueStoreRequest(Item item);
 
-    public void OnPutItemDone(Character? user)
-    {
-        // 处理过程中槽位会被修改，所以先复制一份再遍历
-        IReadOnlyList<Item> targetSlotItems = GetSlotItems().ToArray();
-        if (targetSlotItems.Count == 0) { return; }
+    /// <summary>
+    /// 立即把待发送的批量请求发出去，不依赖组件的帧更新；仅客户端项目提供实现。
+    /// </summary>
+    /// <remarks>
+    /// 只排队不放入时没有东西会激活箱子组件，队列会一直堆到下一次帧更新才发出。
+    /// </remarks>
+    public void FlushRequests() => FlushRequestsProjSpecific();
 
-        Item targetSlotItem = targetSlotItems[0];
-        QualityStacked = targetSlotItem.Quality;
-        ConditionStacked = targetSlotItem.Condition;
-        itemType = targetSlotItem.Prefab;
-
-        if (IsStackFull) { return; }
-
-        ItemInventory? inventory = itemInventory;
-        ItemContainer? container = itemContainer;
-        ItemPrefab prefab = targetSlotItem.Prefab;
-        if (inventory == null || container == null) { return; }
-
-        int preserve = SlotPreserveCount(prefab, inventory, container, slotIndex);
-        for (int i = 0; i < targetSlotItems.Count && !IsStackFull; i++)
-        {
-            if (preserve > 0)
-            {
-                preserve--;
-            }
-            else if (Entity.Spawner != null)
-            {
-                // 客户端无法销毁物品，只有单人游戏需要在这里销毁
-                Entity.Spawner.AddItemToRemoveQueue(targetSlotItems[i]);
-                SetItemCount(currentItemCount + 1);
-                flag_remove_no_spawn = true;
-                inventory.RemoveItem(targetSlotItems[i]);
-                break;
-            }
-        }
-    }
-
-    public void OnRemoveItemDone()
-    {
-        IReadOnlyList<Item> targetSlotItems = GetSlotItems();
-
-        ItemInventory? inventory = itemInventory;
-        ItemContainer? container = itemContainer;
-        ItemPrefab? prefab = itemType;
-        if (prefab == null || inventory == null || container == null) { return; }
-
-        int preserve = SlotPreserveCount(prefab, inventory, container, slotIndex);
-        int spawn_count = preserve - targetSlotItems.Count;
-        int can_spawn = Math.Min(spawn_count, currentItemCount);
-
-        // 其余的可能会进入生成队列，所以这里只生成一个
-        if (can_spawn > 0 && Entity.Spawner != null)
-        {
-            SetItemCount(currentItemCount - 1);
-
-            float? condition = float.IsNaN(ConditionStacked) ? null : ConditionStacked;
-            Entity.Spawner.AddItemToSpawnQueue(prefab, inventory, condition, QualityStacked, spawnIfInventoryFull: true);
-        }
-    }
+    partial void FlushRequestsProjSpecific();
 }

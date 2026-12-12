@@ -3,4 +3,5 @@
   <entityname.StackBox>物品箱</entityname.StackBox>
   <entitydescription.StackBox>让你可叠加的物品叠加在一个实体上面</entitydescription.StackBox>
   <stackbox.stackedcount>已堆叠物品: {0}/{1}</stackbox.stackedcount>
+  <stackbox.pushall>把手持容器里的物品全部转入物品箱</stackbox.pushall>
 </infotexts>

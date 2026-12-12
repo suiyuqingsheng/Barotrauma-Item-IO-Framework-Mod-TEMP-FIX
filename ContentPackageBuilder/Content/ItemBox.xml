@@ -11,6 +11,6 @@
   <ItemContainer capacity="1" AllowSwappingContainedItems="false" maxStackSize="8">
     <Containable items="smallitem,mediumitem" excludeditems="io_box,toolbelt,toolbox,mobilecontainer" />
   </ItemContainer>
-  <ConditionStorage maxItemCount="1024" slotIndex="0" iconScale="0.6" iconShiftX="0" iconShiftY="0.1" maxStackSize="8" />
+  <ConditionStorage maxItemCount="1024" slotIndex="0" iconScale="0.6" iconShiftX="0" iconShiftY="0.1" />
   <Holdable slots="Any,RightHand,LeftHand" holdpos="0,-70" handle1="-5,0" handle2="10,-20" holdangle="0" msg="ItemMsgPickUpUse" canbeselected="false" canbepicked="true" pickkey="Use" allowswappingwhenpicked="false" />
 </Item>

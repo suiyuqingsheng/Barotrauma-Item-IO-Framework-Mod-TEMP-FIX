@@ -3,4 +3,5 @@
   <entityname.StackBox>Item Box</entityname.StackBox>
   <entitydescription.StackBox>Stack your stackable items in one entity.</entitydescription.StackBox>
   <stackbox.stackedcount>Stacked items: {0}/{1}</stackbox.stackedcount>
+  <stackbox.pushall>Transfer everything in your hands to the item boxes</stackbox.pushall>
 </infotexts>

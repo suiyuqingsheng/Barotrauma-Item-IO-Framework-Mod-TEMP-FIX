@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- 关闭分层编译，让分配量断言不受方法首次以未优化代码运行的影响 -->
+    <TieredCompilation>false</TieredCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\SharedProject\SharedSource\ConditionStorage.cs" Link="Production\ConditionStorage.cs" />
+    <Compile Include="..\SharedProject\SharedSource\ConditionStorageStack.cs" Link="Production\ConditionStorageStack.cs" />
+    <Compile Include="..\SharedProject\SharedSource\ConditionStoragePush.cs" Link="Production\ConditionStoragePush.cs" />
+    <Compile Include="..\SharedProject\SharedSource\ConditionStorageState.cs" Link="Production\ConditionStorageState.cs" />
+    <Compile Include="..\SharedProject\SharedSource\Patches\InventoryPatches.cs" Link="Production\InventoryPatches.cs" />
+    <Compile Include="..\SharedProject\SharedSource\ConditionStorageNetwork.cs" Link="Production\ConditionStorageNetwork.cs" />
+    <Compile Include="..\ClientProject\ClientSource\ConditionStorageNetworkClient.cs" Link="Production\ConditionStorageNetworkClient.cs" />
+    <Compile Include="..\ClientProject\ClientSource\ConditionStorageCountText.cs" Link="Production\ConditionStorageCountText.cs" />
+    <Compile Include="..\ClientProject\ClientSource\Patches\ItemPatches.cs" Link="Production\ItemPatches.cs" />
+    <Compile Include="..\ClientProject\ClientSource\Patches\InventoryClaimClientPatches.cs" Link="Production\InventoryClaimClientPatches.cs" />
+    <Compile Include="..\ServerProject\ServerSource\ConditionStorageServerBatch.cs" Link="Production\ConditionStorageServerBatch.cs" />
+    <Compile Include="..\ServerProject\ServerSource\Patches\InventoryClaimPatches.cs" Link="Production\InventoryClaimPatches.cs" />
+    <Compile Include="..\ServerProject\ServerSource\ConditionStorageNetworkServer.cs" Link="Production\ConditionStorageNetworkServer.cs" />
+  </ItemGroup>
+</Project>

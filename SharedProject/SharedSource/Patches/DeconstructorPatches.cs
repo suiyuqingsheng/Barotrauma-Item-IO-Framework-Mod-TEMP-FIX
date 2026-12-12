@@ -1,0 +1,53 @@
+using Barotrauma;
+using Barotrauma.Items.Components;
+using HarmonyLib;
+using System.Collections.Generic;
+using System.Reflection;
+
+namespace ItemIOFramework;
+
+/// <summary>
+/// 让分解机的产物优先进入链接容器里的物品箱。
+/// </summary>
+/// <remarks>
+/// 原版已经把输出容器里的产物推进链接的容器，这里只在它之前先把产物送进箱子；
+/// 箱子放不下的产物留在输出容器里，由原版继续处理。
+/// <br/><br/>
+/// 补丁放在共享项目而不是服务端项目：单机模式下只加载客户端程序集，
+/// 而原版在单机下同样会把产物推进链接容器，箱子优先级必须在单机里也生效。
+/// 联网客户端由前缀里的守卫跳过，与原版一致。
+/// </remarks>
+internal static class DeconstructorPatches
+{
+    [HarmonyPatch]
+    internal static class PutItemsToLinkedContainerPatch
+    {
+        private static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(Deconstructor), "PutItemsToLinkedContainer");
+
+        public static void Prefix(Deconstructor __instance)
+        {
+            if (GameMain.NetworkMember is { IsClient: true }) { return; }
+
+            ItemContainer? outputContainer = __instance.OutputContainer;
+            if (outputContainer?.Inventory == null || outputContainer.Inventory.IsEmpty()) { return; }
+
+            foreach (MapEntity linkedTo in __instance.Item.linkedTo)
+            {
+                if (linkedTo is not Item linkedItem) { continue; }
+                if (linkedItem.GetComponent<Fabricator>() != null) { continue; }
+
+                ItemContainer? itemContainer = linkedItem.GetComponent<ItemContainer>();
+                if (itemContainer == null) { continue; }
+
+                List<ConditionStorage> boxes = ConditionStoragePush.CollectFilledBoxes(itemContainer.Inventory);
+                if (boxes.Count == 0) { continue; }
+
+                foreach (Item outputItem in outputContainer.Inventory.AllItemsMod)
+                {
+                    ConditionStoragePush.TryPushIntoAny(outputItem, boxes, user: null);
+                }
+            }
+        }
+    }
+}
