@@ -2,6 +2,7 @@ using Barotrauma;
 using Barotrauma.Items.Components;
 using HarmonyLib;
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 
 namespace ItemIOFramework;
@@ -27,9 +28,14 @@ internal static class InventoryPatches
     [HarmonyPatch]
     internal static class PutItemPatch
     {
+        // 客户端正在把物品放入存储箱槽位的物品；源箱子移除补丁据此跳过“本地取出”标记
+        private static readonly HashSet<Item> placingIntoStorage = new();
+
         private static MethodBase TargetMethod() =>
             AccessTools.Method(typeof(Inventory), "PutItem",
                 [typeof(Item), typeof(int), typeof(Character), typeof(bool), typeof(bool), typeof(bool)]);
+
+        internal static bool IsPlacingIntoStorage(Item item) => placingIntoStorage.Contains(item);
 
         /// <summary>拦截服务端已压缩物品的重放，并为存储槽位记录目标组件。</summary>
         public static bool Prefix(Inventory __instance, int i, Item item, out ConditionStorage? __state)
@@ -38,7 +44,12 @@ internal static class InventoryPatches
             if (!ConditionStorageAbsorbedItems.CanPutOnServer(item)) { return false; }
 
             ConditionStorage? storage = ConditionStorage.GetFromInventory(__instance);
-            if (storage != null && i == storage.slotIndex) { __state = storage; }
+            if (storage != null && i == storage.slotIndex)
+            {
+                __state = storage;
+                // 放入另一个箱子时由目标箱的批量请求完成搬运，不能再为来源箱子补发取出请求
+                if (GameMain.NetworkMember is { IsClient: true }) { placingIntoStorage.Add(item); }
+            }
             return true;
         }
 
@@ -46,10 +57,17 @@ internal static class InventoryPatches
         public static void Postfix(Inventory __instance, int i, Item item, bool createNetworkEvent,
             ConditionStorage? __state)
         {
+            placingIntoStorage.Remove(item);
             if (__state != null && __state.SlotContains(item))
             {
                 __state.OnPutItemDone(item, createNetworkEvent);
             }
+        }
+
+        public static Exception? Finalizer(Item item, Exception? __exception)
+        {
+            placingIntoStorage.Remove(item);
+            return __exception;
         }
     }
 
@@ -99,7 +117,7 @@ internal static class InventoryPatches
         }
     }
 
-    /// <summary>在基类库存写入入口提前拒绝服务端已压缩物品。</summary>
+    /// <summary>在基类库存写入入口提前拒绝服务端已压缩物品（指定槽位重载）。</summary>
     [HarmonyPatch]
     internal static class TryPutItemPatch
     {
@@ -107,6 +125,33 @@ internal static class InventoryPatches
             AccessTools.Method(typeof(Inventory), "TryPutItem",
                 [
                     typeof(Item), typeof(int), typeof(bool), typeof(bool), typeof(Character),
+                    typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool)
+                ]);
+
+        /// <summary>已压缩物品只能等待删除队列处理，不能再次进入任何服务端库存。</summary>
+        public static bool Prefix(Item item, ref bool __result)
+        {
+            if (!ConditionStorageAbsorbedItems.CanPutOnServer(item))
+            {
+                __result = false;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>在基类库存写入入口提前拒绝服务端已压缩物品（自动选槽重载）。</summary>
+    /// <remarks>
+    /// 该重载最终也会进入 <see cref="Inventory.PutItem"/>；只在 PutItem 前缀拦截时
+    /// 原版方法仍会返回 true，调用方会误以为放置成功，所以必须在这里同步设置返回值。
+    /// </remarks>
+    [HarmonyPatch]
+    internal static class TryPutItemAutoPatch
+    {
+        private static MethodBase TargetMethod() =>
+            AccessTools.Method(typeof(Inventory), "TryPutItem",
+                [
+                    typeof(Item), typeof(Character), typeof(IEnumerable<InvSlotType>),
                     typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool)
                 ]);
 

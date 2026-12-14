@@ -158,7 +158,7 @@ public partial class ConditionStorage
             SyncItemCount(force: true);
             targetInventory.CreateNetworkEvent();
             // 整批被拒绝时客户端已经把这些物品从来源库存移走了，来源库存同样要回发权威状态
-            SyncRejectedSources(itemIds, targetInventory);
+            SyncRejectedSources(itemIds, targetInventory, forceSourceCountSync: true);
             return false;
         }
 
@@ -225,6 +225,8 @@ public partial class ConditionStorage
         inventory.CreateNetworkEvent();
         foreach (Inventory sourceInventory in sourceInventories)
         {
+            // 箱间转移被拒绝时客户端已经本地预测了来源箱数量，需要强制回发来源箱的权威数量
+            if (rejections != null) { ConditionStorage.GetFromInventory(sourceInventory)?.SyncItemCount(force: true); }
             sourceInventory.CreateNetworkEvent();
         }
 
@@ -333,7 +335,7 @@ public partial class ConditionStorage
     }
 
     /// <summary>整批被拒绝时回发客户端已经移走的物品所在的库存。</summary>
-    private static void SyncRejectedSources(ushort[] itemIds, Inventory targetInventory)
+    private static void SyncRejectedSources(ushort[] itemIds, Inventory targetInventory, bool forceSourceCountSync = false)
     {
         List<Inventory>? sources = null;
         foreach (ushort itemId in itemIds)
@@ -349,7 +351,11 @@ public partial class ConditionStorage
 
         if (sources == null) { return; }
 
-        foreach (Inventory source in sources) { source.CreateNetworkEvent(); }
+        foreach (Inventory source in sources)
+        {
+            if (forceSourceCountSync) { ConditionStorage.GetFromInventory(source)?.SyncItemCount(force: true); }
+            source.CreateNetworkEvent();
+        }
     }
 
     private static StoreItemResult Reject(StoreItemOutcome outcome) => new(outcome, null);

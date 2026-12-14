@@ -13,6 +13,42 @@ namespace Microsoft.Xna.Framework
         public float Y;
 
         public static Vector2 Zero => new(0.0f, 0.0f);
+        public static Vector2 One => new(1.0f, 1.0f);
+
+        public Point ToPoint() => new((int)X, (int)Y);
+
+        public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.X + b.X, a.Y + b.Y);
+        public static Vector2 operator -(Vector2 a, Vector2 b) => new(a.X - b.X, a.Y - b.Y);
+        public static Vector2 operator *(Vector2 a, float s) => new(a.X * s, a.Y * s);
+        public static Vector2 operator *(Vector2 a, Vector2 b) => new(a.X * b.X, a.Y * b.Y);
+    }
+
+    public static class MathHelper
+    {
+        public const float TwoPi = MathF.PI * 2.0f;
+    }
+
+    public struct Point
+    {
+        public Point(int x, int y)
+        {
+            X = x;
+            Y = y;
+        }
+
+        public int X;
+        public int Y;
+
+        public Vector2 ToVector2() => new(X, Y);
+
+        public static Point operator +(Point a, Point b) => new(a.X + b.X, a.Y + b.Y);
+    }
+
+    public struct Color
+    {
+        public byte R, G, B, A;
+
+        public static Color White => new() { R = 255, G = 255, B = 255, A = 255 };
     }
 }
 
@@ -35,6 +71,13 @@ namespace Barotrauma
     {
         No,
         Yes
+    }
+
+    public enum InvSlotType
+    {
+        Any,
+        LeftHand,
+        RightHand
     }
 
     [AttributeUsage(AttributeTargets.Property)]
@@ -74,6 +117,8 @@ namespace Barotrauma
     public sealed class ItemPrefab(string identifier)
     {
         public string Identifier { get; } = identifier;
+
+        public Microsoft.Xna.Framework.Graphics.Sprite? InventoryIcon { get; set; }
 
         public static ItemPrefab Find(string contentPackage, Identifier identifier) => new(identifier.Value);
 
@@ -119,7 +164,11 @@ namespace Barotrauma
         }
     }
 
-    public sealed class Item : Entity
+    public class MapEntity : Entity
+    {
+    }
+
+    public sealed class Item : MapEntity
     {
         public required ItemPrefab Prefab { get; init; }
         public object[] AllowedSlots { get; set; } = new[] { new object() };
@@ -136,16 +185,35 @@ namespace Barotrauma
         public ItemContainer? ContainerComponent { get; set; }
         public Pickable? PickableComponent { get; set; }
         public Holdable? HoldableComponent { get; set; }
+        public Fabricator? FabricatorComponent { get; set; }
+        public System.Collections.Generic.List<MapEntity> linkedTo { get; } = new();
+        public Microsoft.Xna.Framework.Graphics.Sprite? Sprite { get; set; }
+        public Microsoft.Xna.Framework.Color SpriteColor { get; set; } = Microsoft.Xna.Framework.Color.White;
+        public Microsoft.Xna.Framework.Color InventoryIconColor { get; set; } = Microsoft.Xna.Framework.Color.White;
+        public Microsoft.Xna.Framework.Color GetSpriteColor() => SpriteColor;
+        public Microsoft.Xna.Framework.Color GetInventoryIconColor() => InventoryIconColor;
+        public static System.Collections.Generic.List<Item> ItemList { get; } = new();
 
         public T? GetComponent<T>() where T : class
         {
             if (typeof(T) == typeof(ItemContainer)) { ContainerLookupCount++; }
-            return Component as T ?? ContainerComponent as T ?? PickableComponent as T ?? HoldableComponent as T;
+            return Component as T ?? ContainerComponent as T ?? PickableComponent as T ?? HoldableComponent as T
+                ?? FabricatorComponent as T;
         }
 
         public bool CanClientAccess(Client client) => client.Character?.CanInteractWith(this) ?? false;
 
         public bool IsInteractable(Character character) => character.InteractableItems.Contains(this);
+
+        public void CreateServerEvent<T>(T ic, ItemComponent.IEventData data)
+            where T : ItemComponent, IServerSerializable
+        {
+            if (ic is ConditionStorage storage)
+            {
+                storage.SyncEventCount++;
+                storage.LastEventData = data;
+            }
+        }
 
         public void Drop(Character? dropper, bool createNetworkEvent = true, bool setTransform = true,
             bool ignoreStuckInHand = false)
@@ -164,8 +232,12 @@ namespace Barotrauma
         public Entity? Owner { get; set; }
         public virtual int Capacity => 1;
         public const int MaxPossibleStackSize = 63;
+        public const int ContainedIndicatorHeight = 10;
         public int NetworkEventCount { get; private set; }
         public bool RejectPut { get; set; }
+        public System.Collections.Generic.IEnumerable<Item> AllItemsMod => Items;
+        public VisualSlot[]? visualSlots { get; set; }
+        public bool IsEmpty() => Items.Count == 0;
 
         public virtual IReadOnlyList<Item> GetItemsAt(int slotIndex) => Items;
 
@@ -302,6 +374,11 @@ namespace Barotrauma
 
     public sealed class ItemContainer
     {
+        public ItemInventory Inventory { get; set; } = new();
+        public Microsoft.Xna.Framework.Graphics.Sprite? InventoryTopSprite { get; set; }
+        public Microsoft.Xna.Framework.Graphics.Sprite? InventoryBottomSprite { get; set; }
+        public bool ShowContainedStateIndicator { get; set; }
+        public GUIComponent? GuiFrame { get; set; }
         public int GetMaxStackSize(int slotIndex) => 8;
     }
 
@@ -311,6 +388,7 @@ namespace Barotrauma
 
         public HashSet<Inventory> AccessibleInventories { get; } = new();
         public HashSet<Item> InteractableItems { get; } = new();
+        public CharacterInventory? Inventory { get; set; }
 
         public bool CanAccessInventory(Inventory inventory, CharacterInventory.AccessLevel accessLevel)
             => AccessibleInventories.Contains(inventory);
@@ -318,12 +396,18 @@ namespace Barotrauma
         public bool CanInteractWith(Item item) => InteractableItems.Contains(item);
     }
 
-    public static class CharacterInventory
+    public class CharacterInventory
     {
         public enum AccessLevel
         {
             AllowBotsAndPets
         }
+
+        public Item? LeftHandItem { get; set; }
+        public Item? RightHandItem { get; set; }
+
+        public Item? GetItemInLimbSlot(InvSlotType slot)
+            => slot == InvSlotType.LeftHand ? LeftHandItem : slot == InvSlotType.RightHand ? RightHandItem : null;
     }
 
     public sealed class NetworkMember
@@ -335,6 +419,7 @@ namespace Barotrauma
     public static class GameMain
     {
         public static NetworkMember? NetworkMember { get; set; }
+        public static int GraphicsHeight { get; set; } = 1080;
     }
 }
 
@@ -347,6 +432,24 @@ namespace Barotrauma.Networking
         int ReadRangedInteger(int min, int max);
 
         ushort ReadUInt16();
+
+        Identifier ReadIdentifier();
+
+        float ReadSingle();
+    }
+
+    public interface IWriteMessage
+    {
+        void WriteRangedInteger(int value, int min, int max);
+
+        void WriteIdentifier(Identifier identifier);
+
+        void WriteSingle(float value);
+    }
+
+    public static class NetEntityEvent
+    {
+        public interface IData;
     }
 
     /// <summary>
@@ -382,6 +485,60 @@ namespace Barotrauma.Networking
         public int ReadRangedInteger(int min, int max) => Take(1);
 
         public ushort ReadUInt16() => (ushort)Take(2);
+
+        public Identifier ReadIdentifier() => Identifier.Empty;
+
+        public float ReadSingle() => 0.0f;
+    }
+
+    public sealed class EventMessage : IReadMessage
+    {
+        private readonly Queue<(byte Kind, int IntValue, float FloatValue, Identifier IdentifierValue)> tokens = new();
+
+        public EventMessage Add(byte value) { tokens.Enqueue((0, value, 0, Identifier.Empty)); return this; }
+        public EventMessage AddRanged(int value) { tokens.Enqueue((1, value, 0, Identifier.Empty)); return this; }
+        public EventMessage AddIdentifier(Identifier value) { tokens.Enqueue((2, 0, 0, value)); return this; }
+        public EventMessage AddSingle(float value) { tokens.Enqueue((3, 0, value, Identifier.Empty)); return this; }
+
+        private (byte Kind, int IntValue, float FloatValue, Identifier IdentifierValue) Next(byte expected)
+        {
+            var token = tokens.Dequeue();
+            if (token.Kind != expected) { throw new Exception($"EventMessage: expected token kind {expected}, got {token.Kind}."); }
+            return token;
+        }
+
+        public byte ReadByte() => (byte)Next(0).IntValue;
+
+        public int ReadRangedInteger(int min, int max) => Next(1).IntValue;
+
+        public ushort ReadUInt16() => (ushort)Next(1).IntValue;
+
+        public Identifier ReadIdentifier() => Next(2).IdentifierValue;
+
+        public float ReadSingle() => Next(3).FloatValue;
+    }
+
+    public sealed class EventWriter : IWriteMessage
+    {
+        public int Count { get; private set; }
+        public Identifier Identifier { get; private set; } = Identifier.Empty;
+        public int RangedMin { get; private set; }
+        public int RangedMax { get; private set; }
+        public float Single { get; private set; }
+        public List<(int Value, int Min, int Max)> RangedValues { get; } = new();
+
+        public void WriteRangedInteger(int value, int min, int max)
+        {
+            if (value < min || value > max) { throw new ArgumentOutOfRangeException(nameof(value), $"Value {value} out of range {min}..{max}."); }
+            Count = value;
+            RangedMin = min;
+            RangedMax = max;
+            RangedValues.Add((value, min, max));
+        }
+
+        public void WriteIdentifier(Identifier identifier) => Identifier = identifier;
+
+        public void WriteSingle(float value) => Single = value;
     }
 
     public sealed class Client
@@ -395,7 +552,7 @@ namespace Barotrauma.Items.Components
 {
     public class ItemComponent
     {
-        public interface IEventData;
+        public interface IEventData : Barotrauma.Networking.NetEntityEvent.IData;
 
         protected ItemComponent(Item item, ContentXElement element)
         {
@@ -406,6 +563,27 @@ namespace Barotrauma.Items.Components
         public bool IsActive { get; set; }
 
         public virtual void Update(float deltaTime, Camera cam) { }
+
+        public virtual IEventData ServerGetEventData() => null!;
+
+        public virtual bool ValidateEventData(Barotrauma.Networking.NetEntityEvent.IData data) => true;
+
+        protected T ExtractEventData<T>(Barotrauma.Networking.NetEntityEvent.IData? data) where T : IEventData
+            => TryExtractEventData<T>(data, out T componentData)
+                ? componentData
+                : throw new Exception($"Malformed event data for {typeof(T).Name}");
+
+        protected bool TryExtractEventData<T>(Barotrauma.Networking.NetEntityEvent.IData? data, out T componentData)
+            where T : IEventData
+        {
+            if (data is T value)
+            {
+                componentData = value;
+                return true;
+            }
+            componentData = default!;
+            return false;
+        }
     }
 
     public sealed class Pickable
@@ -466,7 +644,11 @@ namespace HarmonyLib
 
     public static class AccessTools
     {
-        public static System.Reflection.MethodBase Method(Type type, string name, Type[]? parameters = null) => null!;
+        public static System.Reflection.MethodInfo Method(Type type, string name, Type[]? parameters = null) => null!;
+
+        public static System.Reflection.FieldInfo? Field(Type type, string name)
+            => type.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
     }
 }
 
@@ -481,6 +663,7 @@ namespace Barotrauma
 namespace ItemIOFramework
 {
     using Barotrauma;
+    using Barotrauma.Items.Components;
     using Barotrauma.Plugins;
 
     public static class Plugin
@@ -498,9 +681,9 @@ namespace ItemIOFramework
 
     public partial class ConditionStorage
     {
-        public int SyncEventCount { get; private set; }
+        public int SyncEventCount { get; internal set; }
 
-        partial void CreateSyncItemCountEvent() => SyncEventCount++;
+        public ItemComponent.IEventData? LastEventData { get; internal set; }
 
         public void TestPut(Item item) => OnItemPut(item);
     }

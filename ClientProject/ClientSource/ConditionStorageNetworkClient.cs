@@ -29,7 +29,7 @@ public partial class ConditionStorage
         if (GameMain.NetworkMember is not { IsClient: true }) { return; }
 
         pending.Add(item.ID);
-        IsActive = true;
+        Activate();
     }
 
     partial void UpdateProjectSpecific(float deltaTime) => SendPendingBatches();

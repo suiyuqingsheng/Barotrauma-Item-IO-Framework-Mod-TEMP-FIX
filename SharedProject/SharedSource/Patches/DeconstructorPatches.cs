@@ -32,6 +32,9 @@ internal static class DeconstructorPatches
             ItemContainer? outputContainer = __instance.OutputContainer;
             if (outputContainer?.Inventory == null || outputContainer.Inventory.IsEmpty()) { return; }
 
+            // 空的物品箱也要作为候选：已装物品的箱子由 CollectBoxes 排在前面，
+            // 装不下的产物再尝试空箱，与参考实现一致。
+            List<ConditionStorage> boxes = [];
             foreach (MapEntity linkedTo in __instance.Item.linkedTo)
             {
                 if (linkedTo is not Item linkedItem) { continue; }
@@ -40,13 +43,14 @@ internal static class DeconstructorPatches
                 ItemContainer? itemContainer = linkedItem.GetComponent<ItemContainer>();
                 if (itemContainer == null) { continue; }
 
-                List<ConditionStorage> boxes = ConditionStoragePush.CollectFilledBoxes(itemContainer.Inventory);
-                if (boxes.Count == 0) { continue; }
+                boxes.AddRange(ConditionStoragePush.CollectBoxes(itemContainer.Inventory, includeEmpty: true));
+            }
+            if (boxes.Count == 0) { return; }
 
-                foreach (Item outputItem in outputContainer.Inventory.AllItemsMod)
-                {
-                    ConditionStoragePush.TryPushIntoAny(outputItem, boxes, user: null);
-                }
+            // 输出槽里可能有其它容器，原版会优先把产物放进去；这里连同容器内的产物一起收集
+            foreach (Item outputItem in ConditionStoragePush.CollectOutputItems(outputContainer.Inventory))
+            {
+                ConditionStoragePush.TryPushIntoAny(outputItem, boxes, user: null);
             }
         }
     }

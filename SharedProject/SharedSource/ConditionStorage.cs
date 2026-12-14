@@ -102,6 +102,13 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
     // 上一次创建数量事件时的计数数量，用来跳过内容完全相同的重复事件
     private int lastSyncedCount = int.MinValue;
 
+    // 本帧更新完成后待停用的组件；停用放到帧末钩子里，避免在 Item.Update 遍历组件时移除自己
+    private static readonly HashSet<ConditionStorage> pendingDeactivations = new();
+
+    private static readonly List<ConditionStorage> pendingDeactivationBuffer = new();
+
+    private bool deactivationPending;
+
     // 本机玩家发起的取出；只有这些移除才允许客户端做本地数量预测
     private readonly ItemMarkerSet pendingLocalTakes = new();
 
@@ -155,7 +162,47 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
     }
 
     /// <summary>清空组件查找缓存；插件卸载时调用，避免静态表继续持有游戏对象。</summary>
-    public static void ClearLookup() => storageByItem.Clear();
+    public static void ClearLookup()
+    {
+        storageByItem.Clear();
+        pendingDeactivations.Clear();
+        pendingDeactivationBuffer.Clear();
+    }
+
+    /// <summary>延后到帧末再停用组件，避免在 Item.Update 遍历组件列表时移除自己跳过后续组件。</summary>
+    private void ScheduleDeactivation()
+    {
+        if (deactivationPending) { return; }
+        deactivationPending = true;
+        pendingDeactivations.Add(this);
+    }
+
+    /// <summary>组件重新有工作要做；如果之前已排队停用，则取消本次停用。</summary>
+    private void Activate()
+    {
+        if (deactivationPending)
+        {
+            deactivationPending = false;
+            pendingDeactivations.Remove(this);
+        }
+        IsActive = true;
+    }
+
+    /// <summary>在游戏逻辑更新结束后统一停用本帧完成工作的存储组件。</summary>
+    public static void FlushPendingDeactivations(float deltaTime)
+    {
+        if (pendingDeactivations.Count == 0) { return; }
+
+        pendingDeactivationBuffer.AddRange(pendingDeactivations);
+        pendingDeactivations.Clear();
+        foreach (ConditionStorage storage in pendingDeactivationBuffer)
+        {
+            if (!storage.deactivationPending) { continue; }
+            storage.deactivationPending = false;
+            storage.IsActive = false;
+        }
+        pendingDeactivationBuffer.Clear();
+    }
 
     /// <summary>把当前物品数量发给客户端。只在服务端有效，客户端上不做任何事。</summary>
     /// <remarks>
@@ -178,7 +225,7 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
         base.Update(deltaTime, cam);
         SyncItemCount();
         UpdateProjectSpecific(deltaTime);
-        IsActive = false;
+        ScheduleDeactivation();
     }
 
     /// <summary>平台相关的帧末处理；客户端用于刷新批量放入消息。</summary>
@@ -193,21 +240,23 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
         if (value == itemCount) { return; }
 
         itemCount = value;
-        IsActive = true;
+        Activate();
     }
 
     /// <summary>客户端成功放入一个物品后的平台钩子；空箱时的前 7 个代表物品也必须上报。</summary>
     partial void OnItemPut(Item item);
 
-    /// <summary>客户端玩家真实取走一个物品后调用。</summary>
+    /// <summary>客户端玩家真实取走或箱间转移一个物品后调用。</summary>
     /// <remarks>
     /// 只有玩家自己发起的取出才应该上报。服务端下发的库存校正同样会走
     /// <see cref="Item.Drop"/>，但那时没有丢弃者，不能算作取出。
+    /// 放入另一个存储箱时只登记本地预测，不上报取出请求：搬运由目标箱的批量请求完成，
+    /// 否则目标箱拒绝时来源箱会被服务端丢到地上。
     /// </remarks>
-    public void OnItemTaken(Item item)
+    public void OnItemTaken(Item item, bool reportToServer = true)
     {
         pendingLocalTakes.Add(item);
-        ReportItemTaken(item);
+        if (reportToServer) { ReportItemTaken(item); }
     }
 
     /// <summary>

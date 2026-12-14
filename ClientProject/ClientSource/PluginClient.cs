@@ -13,6 +13,9 @@ public partial class Plugin
         // 游戏会在绘制背包槽位和创建提示框时调用这两个钩子
         HookService.RegisterHook<PluginDrawSlotForegroundDelegate>(InventorySlotHooks.OnDrawSlotForeground);
         HookService.RegisterHook<PluginItemSlotGetTooltipDelegate>(InventorySlotHooks.OnItemSlotGetTooltip);
+
+        // 组件停用放到整帧逻辑更新结束后，避免移除自身时跳过同一物品的后续组件
+        HookService.RegisterHook<PluginOnPostUpdateDelegate>(ConditionStorage.FlushPendingDeactivations);
     }
 
     partial void DisposeProjectSpecific()

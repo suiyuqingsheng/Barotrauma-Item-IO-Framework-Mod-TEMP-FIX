@@ -29,13 +29,15 @@ internal static class ItemPatches
             if (GameMain.NetworkMember is not { IsClient: true }) { return; }
             if (dropper == null || dropper != Character.Controlled) { return; }
 
+            bool placingIntoStorage = InventoryPatches.PutItemPatch.IsPlacingIntoStorage(__instance);
+
             Inventory? inventory = __instance.ParentInventory;
             if (inventory == null) { return; }
 
             ConditionStorage? storage = ConditionStorage.GetFromInventory(inventory);
             if (storage == null || !storage.SlotContains(__instance)) { return; }
 
-            storage.OnItemTaken(__instance);
+            storage.OnItemTaken(__instance, reportToServer: !placingIntoStorage);
         }
     }
 }

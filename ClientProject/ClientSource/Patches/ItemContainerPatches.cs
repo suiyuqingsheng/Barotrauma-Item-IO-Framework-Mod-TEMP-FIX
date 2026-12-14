@@ -37,7 +37,7 @@ internal static class ItemContainerPatches
         public static void Prefix(ItemContainer __instance)
         {
             ItemInventory inventory = __instance.Inventory;
-            List<ConditionStorage> boxes = ConditionStoragePush.CollectFilledBoxes(inventory);
+            List<ConditionStorage> boxes = ConditionStoragePush.CollectBoxes(inventory);
             if (boxes.Count == 0) { return; }
 
             for (int i = 0; i < inventory.Capacity; i++)
@@ -96,7 +96,7 @@ internal static class ItemContainerPatches
         Character? character = Character.Controlled;
         if (character == null) { return; }
 
-        List<ConditionStorage> boxes = ConditionStoragePush.CollectFilledBoxes(target.Inventory);
+        List<ConditionStorage> boxes = ConditionStoragePush.CollectBoxes(target.Inventory);
         if (boxes.Count == 0) { return; }
 
         ItemInventory? leftHand = GetHandInventory(character, InvSlotType.LeftHand);

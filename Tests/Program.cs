@@ -1,4 +1,5 @@
 using Barotrauma;
+using Barotrauma.Items.Components;
 using Barotrauma.Networking;
 using Barotrauma.Plugins;
 using ItemIOFramework;
@@ -113,13 +114,28 @@ var tests = new (string Name, Action Run)[]
 
     // 入箱工具
     ("push collects only boxes that already hold items", PushCollectsOnlyFilledBoxes),
+    ("push collection puts empty boxes after filled ones when included", PushCollectsEmptyBoxesLast),
+    ("output collection descends into other containers before the container", OutputCollectionDescendsIntoContainers),
     ("push keeps the item in place when the box refuses it", PushKeepsItemWhenBoxRefuses),
     ("push never puts a box inside another box", PushSkipsBoxItems),
     ("push with a user registers the local take from the source box", PushRegistersLocalTakeWhenUserIsPassed),
     ("push without a user does not register a local take", PushWithoutUserDoesNotRegisterLocalTake),
     ("transfer only queues a server request on a networked client", TransferQueuesRequestWithoutMovingItems),
     ("transfer moves the item directly when not a networked client", TransferMovesItemsDirectly),
-    ("transfer skips boxes that cannot hold the item", TransferSkipsBoxesThatCannotHoldTheItem)
+    ("transfer skips boxes that cannot hold the item", TransferSkipsBoxesThatCannotHoldTheItem),
+
+    // 修复回归与补丁路径
+    ("box transfer predicts source but only sends the target batch", BoxTransferSendsOnlyTargetBatch),
+    ("rejected cross-box store force syncs the source box count", RejectedCrossBoxStoreSyncsSourceCount),
+    ("update defers deactivation until the post-update flush", UpdateDefersDeactivationUntilPostUpdate),
+    ("absorbed auto-slot put returns false", AbsorbedAutoPutIsRejected),
+    ("client event read applies state and ignores stale events", ClientEventReadAppliesStateAndIgnoresStale),
+    ("server event write clamps count and quality", ServerEventWriteClampsCountAndQuality),
+    ("mid-round sync resends storage and inventory state", MidRoundSyncResendsStorageState),
+    ("deconstructor prefix pushes products into linked boxes", DeconstructorPrefixPushesIntoLinkedBox),
+    ("fabricator overlay highlights boxes containing missing ingredients", FabricatorOverlayHighlightsBox),
+    ("merge stacks prefix pushes loose items into boxes", MergeStacksPrefixPushesIntoBox),
+    ("slot tooltip includes the stored count", SlotTooltipIncludesStoredCount)
 };
 
 var failed = 0;
@@ -1651,10 +1667,58 @@ static void PushCollectsOnlyFilledBoxes()
     container.Items.Add(emptyBox.Item);
     container.Items.Add(filledBox.Item);
 
-    List<ConditionStorage> boxes = ConditionStoragePush.CollectFilledBoxes(container);
+    List<ConditionStorage> boxes = ConditionStoragePush.CollectBoxes(container);
 
     Assert.Equal(1, boxes.Count);
     Assert.True(ReferenceEquals(boxes[0], filledBox));
+}
+
+static void PushCollectsEmptyBoxesLast()
+{
+    SetupServer();
+    var emptyBox = CreateStorage(containerId: 1);
+    var filledBox = CreateStorage(containerId: 2);
+    FillPreservedItems(filledBox, 10);
+
+    var container = new Inventory();
+    container.Items.Add(emptyBox.Item);
+    container.Items.Add(filledBox.Item);
+
+    List<ConditionStorage> boxes = ConditionStoragePush.CollectBoxes(container, includeEmpty: true);
+
+    Assert.Equal(2, boxes.Count);
+    Assert.True(ReferenceEquals(boxes[0], filledBox));
+    Assert.True(ReferenceEquals(boxes[1], emptyBox));
+}
+
+static void OutputCollectionDescendsIntoContainers()
+{
+    SetupServer();
+    var product = new Item { ID = 10, Prefab = new ItemPrefab("test-item") };
+    Entity.Register(product);
+    var crateInventory = new ItemInventory();
+    var crate = new Item { ID = 11, Prefab = new ItemPrefab("metal-box"), OwnInventory = crateInventory };
+    Entity.Register(crate);
+    crateInventory.Owner = crate;
+    crateInventory.Items.Add(product);
+    product.ParentInventory = crateInventory;
+
+    var storage = CreateStorage(containerId: 12);
+    FillPreservedItems(storage, 20);
+
+    var output = new Inventory();
+    output.Items.Add(crate);
+    crate.ParentInventory = output;
+    output.Items.Add(storage.Item);
+    storage.Item.ParentInventory = output;
+
+    List<Item> items = ConditionStoragePush.CollectOutputItems(output);
+
+    // 容器内的产物排在容器前面，存储箱自己的代表物品不展开
+    Assert.Equal(3, items.Count);
+    Assert.True(ReferenceEquals(items[0], product));
+    Assert.True(ReferenceEquals(items[1], crate));
+    Assert.True(ReferenceEquals(items[2], storage.Item));
 }
 
 static void PushKeepsItemWhenBoxRefuses()
@@ -1797,6 +1861,285 @@ static void TransferSkipsBoxesThatCannotHoldTheItem()
     var request = Assert.Single(network.Sent);
     var data = Assert.IsType<BatchRequest>(request.Data);
     Assert.Equal((ushort)2, data.ContainerId);
+}
+
+#endregion
+
+#region 修复回归与补丁路径
+
+static void BoxTransferSendsOnlyTargetBatch()
+{
+    var network = SetupClient();
+    var source = CreateStorage(containerId: 1);
+    source.currentItemCount = 10;
+    FillPreservedItems(source, 10);
+    var target = CreateStorage(containerId: 2);
+    FillPreservedItems(target, 20);
+    var character = new Character();
+    Character.Controlled = character;
+    var item = source.itemInventory!.Items[0];
+
+    try
+    {
+        Assert.True(target.itemInventory!.TryPutItem(item, 0, false, false, character, true));
+
+        // 来源箱保留本地预测，但不发送取出请求
+        Assert.Equal(9, source.currentItemCount);
+        Assert.False(source.itemInventory.Items.Contains(item));
+
+        source.FlushRequests();
+        target.FlushRequests();
+
+        var request = Assert.Single(network.Sent);
+        Assert.Equal("StoreBatch", request.Header.ToString());
+        var data = Assert.IsType<BatchRequest>(request.Data);
+        Assert.Equal((ushort)2, data.ContainerId);
+        Assert.Equal(item.ID, data.ItemIds[0]);
+    }
+    finally
+    {
+        Character.Controlled = null;
+    }
+}
+
+static void RejectedCrossBoxStoreSyncsSourceCount()
+{
+    SetupServer();
+    var sourceBox = CreateStorage(containerId: 1);
+    sourceBox.currentItemCount = 10;
+    FillPreservedItems(sourceBox, 10);
+    var targetBox = CreateStorage(containerId: 2);
+    targetBox.itemType = new ItemPrefab("other");
+    FillPreservedItems(targetBox, 20);
+    var item = sourceBox.itemInventory!.Items[0];
+
+    var character = new Character();
+    character.AccessibleInventories.Add(sourceBox.itemInventory);
+    character.AccessibleInventories.Add(targetBox.itemInventory!);
+    character.InteractableItems.Add(item);
+    var client = new Client { Character = character };
+    int syncBefore = sourceBox.SyncEventCount;
+
+    ConditionStorageNetworkServer.HandleStoreBatch(
+        new BatchRequest(1, 2, new[] { item.ID }), client);
+
+    // 目标类型不符被拒绝：物品留在来源箱，来源箱强制回发权威数量
+    Assert.True(sourceBox.itemInventory.Items.Contains(item));
+    Assert.True(ReferenceEquals(item.ParentInventory, sourceBox.itemInventory));
+    Assert.Equal(syncBefore + 1, sourceBox.SyncEventCount);
+}
+
+static void UpdateDefersDeactivationUntilPostUpdate()
+{
+    SetupServer();
+    var storage = CreateStorage();
+    storage.currentItemCount = 10;
+
+    storage.Update(0.0f, new Camera());
+    // 更新期间先不直接停用，避免 Item.Update 遍历组件时移除自己
+    Assert.True(storage.IsActive);
+
+    ConditionStorage.FlushPendingDeactivations(0.0f);
+    Assert.False(storage.IsActive);
+
+    // 停用前又有新工作，取消排队的停用
+    storage.currentItemCount = 11;
+    storage.Update(0.0f, new Camera());
+    storage.currentItemCount = 12;
+    ConditionStorage.FlushPendingDeactivations(0.0f);
+    Assert.True(storage.IsActive);
+}
+
+static void AbsorbedAutoPutIsRejected()
+{
+    SetupServer();
+    var storage = CreateStorage();
+    var absorbed = CreateItem(storage, 2);
+    ConditionStorageAbsorbedItems.Mark(absorbed, storage);
+
+    bool result = true;
+    Assert.False(InventoryPatches.TryPutItemAutoPatch.Prefix(absorbed, ref result));
+    Assert.False(result);
+
+    var normal = CreateItem(storage, 3);
+    result = false;
+    Assert.True(InventoryPatches.TryPutItemAutoPatch.Prefix(normal, ref result));
+}
+
+static void ClientEventReadAppliesStateAndIgnoresStale()
+{
+    SetupClient();
+    var storage = CreateStorage();
+    var message = new EventMessage()
+        .AddRanged(5)
+        .AddIdentifier((Identifier)"bolts")
+        .AddRanged(2)
+        .AddSingle(75.0f);
+
+    storage.ClientEventRead(message, 10.0f);
+
+    Assert.Equal(5, storage.currentItemCount);
+    Assert.Equal("bolts", storage.ItemIdentifier.Value);
+    Assert.Equal(2, storage.QualityStacked);
+    Assert.Equal(75.0f, storage.ConditionStacked);
+
+    var stale = new EventMessage()
+        .AddRanged(9)
+        .AddIdentifier((Identifier)"fuel")
+        .AddRanged(1)
+        .AddSingle(1.0f);
+
+    storage.ClientEventRead(stale, 5.0f);
+
+    Assert.Equal(5, storage.currentItemCount);
+    Assert.Equal("bolts", storage.ItemIdentifier.Value);
+    Assert.Equal(2, storage.QualityStacked);
+    Assert.Equal(75.0f, storage.ConditionStacked);
+}
+
+static void ServerEventWriteClampsCountAndQuality()
+{
+    SetupServer();
+    var storage = CreateStorage();
+    storage.currentItemCount = 2000;
+    storage.QualityStacked = 150;
+    storage.ConditionStacked = 42.0f;
+
+    ItemComponent.IEventData data = storage.ServerGetEventData();
+    Assert.True(storage.ValidateEventData(data!));
+
+    var writer = new EventWriter();
+    storage.ServerEventWrite(writer, new Client(), data);
+
+    Assert.Equal(2, writer.RangedValues.Count);
+    Assert.Equal((1024, 0, 1024), writer.RangedValues[0]);
+    Assert.Equal((100, 0, 100), writer.RangedValues[1]);
+    Assert.Equal("test-item", writer.Identifier.Value);
+    Assert.Equal(42.0f, writer.Single);
+}
+
+static void MidRoundSyncResendsStorageState()
+{
+    SetupServer();
+    var storage = CreateStorage(containerId: 1);
+    storage.currentItemCount = 10;
+    var unrelated = CreateItem(storage, 99, new ItemPrefab("other"));
+    unrelated.Component = null;
+    Item.ItemList.Add(storage.Item);
+    Item.ItemList.Add(unrelated);
+
+    try
+    {
+        ConditionStorageMidRoundSync.OnClientJoinedRound(new Client());
+
+        Assert.Equal(1, storage.SyncEventCount);
+        Assert.Equal(1, storage.itemInventory!.NetworkEventCount);
+    }
+    finally
+    {
+        Item.ItemList.Clear();
+    }
+}
+
+static void DeconstructorPrefixPushesIntoLinkedBox()
+{
+    SetupServer();
+    var box = CreateStorage(containerId: 1);
+    var representative = CreateItem(box, 2);
+    box.itemInventory!.Items.Add(representative);
+    representative.ParentInventory = box.itemInventory;
+
+    var linkedInventory = new ItemInventory();
+    var linkedContainer = new ItemContainer { Inventory = linkedInventory };
+    var linkedItem = new Item
+    {
+        ID = 3,
+        Prefab = new ItemPrefab("locker"),
+        OwnInventory = linkedInventory,
+        ContainerComponent = linkedContainer
+    };
+    linkedInventory.Owner = linkedItem;
+    linkedInventory.Items.Add(box.Item);
+    box.Item.ParentInventory = linkedInventory;
+
+    var outputInventory = new ItemInventory();
+    var outputContainer = new ItemContainer { Inventory = outputInventory };
+    var product = new Item { ID = 4, Prefab = box.itemType! };
+    Entity.Register(product);
+    outputInventory.Items.Add(product);
+    product.ParentInventory = outputInventory;
+
+    var deconstructorItem = new Item { ID = 5, Prefab = new ItemPrefab("deconstructor") };
+    Entity.Register(deconstructorItem);
+    var deconstructor = new Deconstructor(deconstructorItem) { OutputContainer = outputContainer };
+    deconstructorItem.linkedTo.Add(linkedItem);
+
+    DeconstructorPatches.PutItemsToLinkedContainerPatch.Prefix(deconstructor);
+
+    Assert.False(outputInventory.Items.Contains(product));
+    Assert.True(box.itemInventory.Items.Contains(product));
+}
+
+static void FabricatorOverlayHighlightsBox()
+{
+    SetupClient();
+    var box = CreateStorage(containerId: 1);
+    var stacked = CreateItem(box, 2);
+    box.itemInventory!.Items.Add(stacked);
+    stacked.ParentInventory = box.itemInventory;
+
+    var linkedInventory = new Inventory { visualSlots = new[] { new VisualSlot() } };
+    linkedInventory.Items.Add(box.Item);
+    box.Item.ParentInventory = linkedInventory;
+
+    var fabricator = new Fabricator();
+    fabricator.TestHighlightTimer = 0.0f;
+    var required = new FabricationRecipe.RequiredItem
+    {
+        Predicate = item => item.Prefab.Identifier == "test-item"
+    };
+    fabricator.TestMissingCounts[required] = 1;
+    fabricator.TestLinkedInventories.Add(linkedInventory);
+
+    FabricatorPatches.DrawInputOverLayPatch.Prefix(fabricator, out bool state);
+    Assert.True(state);
+    FabricatorPatches.DrawInputOverLayPatch.Postfix(fabricator, state);
+
+    Assert.True(linkedInventory.visualSlots![0].Highlighted);
+}
+
+static void MergeStacksPrefixPushesIntoBox()
+{
+    SetupServer();
+    var box = CreateStorage(containerId: 1);
+    var representative = CreateItem(box, 2);
+    box.itemInventory!.Items.Add(representative);
+    representative.ParentInventory = box.itemInventory;
+
+    var containerInventory = new ItemInventory();
+    var loose = CreateItem(box, 3);
+    containerInventory.Items.Add(loose);
+    loose.ParentInventory = containerInventory;
+    containerInventory.Items.Add(box.Item);
+    box.Item.ParentInventory = containerInventory;
+
+    var itemContainer = new ItemContainer { Inventory = containerInventory };
+    ItemContainerPatches.MergeStacksPatch.Prefix(itemContainer);
+
+    Assert.False(containerInventory.Items.Contains(loose));
+    Assert.True(box.itemInventory.Items.Contains(loose));
+}
+
+static void SlotTooltipIncludesStoredCount()
+{
+    SetupServer();
+    var storage = CreateStorage();
+    storage.currentItemCount = 12;
+
+    LocalizedString tooltip = new();
+    InventorySlotHooks.OnItemSlotGetTooltip(ref tooltip, storage.Item, storage.itemInventory!.Items, new Character());
+
+    Assert.True(tooltip.Value.Contains("12/1024"));
 }
 
 #endregion
