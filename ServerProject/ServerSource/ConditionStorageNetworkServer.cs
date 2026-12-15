@@ -1,6 +1,5 @@
 using Barotrauma;
 using Barotrauma.Networking;
-using Barotrauma.Plugins;
 
 namespace ItemIOFramework;
 
@@ -24,7 +23,7 @@ internal static class ConditionStorageNetworkServer
     /// <summary>按容器物品 ID 找到仍然存活的存储组件。</summary>
     private static ConditionStorage? FindStorage(ushort containerId)
         => Entity.FindEntityByID(containerId) is Item { Removed: false } containerItem
-            ? containerItem.GetComponent<ConditionStorage>()
+            ? ConditionStorage.GetFromItem(containerItem)
             : null;
 
     internal static void HandleStoreBatch(BatchRequest request, Client client)

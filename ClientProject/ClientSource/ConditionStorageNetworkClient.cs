@@ -1,5 +1,4 @@
 using Barotrauma;
-using Barotrauma.Plugins;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 

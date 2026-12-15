@@ -1,7 +1,6 @@
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Barotrauma.Networking;
-using Microsoft.Xna.Framework;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
@@ -17,10 +16,16 @@ namespace ItemIOFramework;
 /// <br/><br/>
 /// 数量不变量：实际总量 = <see cref="currentItemCount"/> + 堆叠槽位中的实体数量。
 /// <see cref="currentItemCount"/> 只保存不占用实体槽位的部分，槽位始终保留若干代表物品。
-/// 槽位读写与压缩补偿在 <see cref="ConditionStorage"/> 的另一部分里实现。
+/// 槽位读写与压缩补偿在其它 partial 文件中实现。
 /// </remarks>
-public partial class ConditionStorage(Item item, ContentXElement element) : ItemComponent(item, element), IServerSerializable
+public partial class ConditionStorage : ItemComponent, IServerSerializable
 {
+    public ConditionStorage(Item item, ContentXElement element) : base(item, element)
+    {
+        // 物品耐久为 0 时原版只调用 UpdateBroken；存储同步与客户端上报仍依赖 Update，必须继续更新
+        UpdateWhenBroken = true;
+    }
+
     /// <summary>
     /// 只能被消费一次的物品标记集合。
     /// </summary>
@@ -99,8 +104,11 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
     // 原版组件列表创建后不再变化；缺失结果也必须缓存，否则每帧都会重复字典查找
     private bool itemContainerLookupDone;
 
-    // 上一次创建数量事件时的计数数量，用来跳过内容完全相同的重复事件
-    private int lastSyncedCount = int.MinValue;
+    // 上一次创建数量事件时的完整状态，用来跳过内容完全相同的重复事件。
+    // 数量不变但物品类型、品质或磨损度变化时同样需要下发状态（例如空箱清空元数据）。
+    private readonly record struct SyncedState(int Count, Identifier Identifier, int Quality, float Condition);
+
+    private SyncedState? lastSyncedState;
 
     // 本帧更新完成后待停用的组件；停用放到帧末钩子里，避免在 Item.Update 遍历组件时移除自己
     private static readonly HashSet<ConditionStorage> pendingDeactivations = new();
@@ -140,6 +148,9 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
 
     public bool IsStackFull => currentItemCount >= maxItemCount;
 
+    /// <summary>堆叠槽位和计数里都没有物品时为 true；空箱不再锁定任何物品类型。</summary>
+    public bool IsStackEmpty => currentItemCount == 0 && GetStackedItem() == null;
+
     /// <summary>从库存所有者上查找存储组件；角色库存和地面物品返回 null。</summary>
     /// <remarks>
     /// 物品的组件列表在创建之后就不会再变化，所以查找结果可以一直缓存到物品销毁。
@@ -148,9 +159,19 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
     /// 缓存命中时只剩一次弱表查询。
     /// </remarks>
     public static ConditionStorage? GetFromInventory(Inventory inventory)
-    {
-        if (inventory.Owner is not Item parentItem) { return null; }
+        => inventory.Owner is Item parentItem ? GetCachedFromItem(parentItem) : null;
 
+    /// <summary>从物品本身查找存储组件；拥有独立库存时复用按物品缓存的查询结果。</summary>
+    /// <remarks>
+    /// 槽位绘制、提示框和网络消息分发会反复查同一个箱子的组件，
+    /// 缓存后不再每帧或每批做组件查找；没有独立库存的物品仍按原方式查询组件。
+    /// </remarks>
+    public static ConditionStorage? GetFromItem(Item item)
+        => item.OwnInventory != null ? GetCachedFromItem(item) : item.GetComponent<ConditionStorage>();
+
+    /// <summary>按物品缓存存储组件查询结果，没有组件时记住哨兵对象避免重复查找。</summary>
+    private static ConditionStorage? GetCachedFromItem(Item parentItem)
+    {
         if (storageByItem.TryGetValue(parentItem, out object? cached))
         {
             return cached as ConditionStorage;
@@ -161,7 +182,7 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
         return storage;
     }
 
-    /// <summary>清空组件查找缓存；插件卸载时调用，避免静态表继续持有游戏对象。</summary>
+    /// <summary>清空静态缓存与待停用队列；插件卸载时调用，避免继续持有游戏对象。</summary>
     public static void ClearLookup()
     {
         storageByItem.Clear();
@@ -204,17 +225,17 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
         pendingDeactivationBuffer.Clear();
     }
 
-    /// <summary>把当前物品数量发给客户端。只在服务端有效，客户端上不做任何事。</summary>
+    /// <summary>把当前完整状态发给客户端；客户端上不会创建网络事件。</summary>
     /// <remarks>
-    /// 数量没有变化时不再重复创建事件。校正路径（拒绝客户端库存声明、拒绝越权请求）
-    /// 每次都会走到这里，重复的事件只会堆积在服务端事件队列里拖慢全体客户端的同步。
+    /// 状态与上次下发完全相同时不再重复创建事件，避免校正路径重复堆积事件拖慢全体客户端同步。
     /// </remarks>
     public void SyncItemCount(bool force = false)
     {
-        if (!force && currentItemCount == lastSyncedCount) { return; }
+        SyncedState state = new(currentItemCount, ItemIdentifier, QualityStacked, ConditionStacked);
+        if (!force && lastSyncedState is { } synced && synced == state) { return; }
 
         CreateSyncItemCountEvent();
-        lastSyncedCount = currentItemCount;
+        lastSyncedState = state;
     }
 
     /// <summary>平台相关的数量事件发送；仅服务端项目提供实现。</summary>
@@ -231,10 +252,7 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
     /// <summary>平台相关的帧末处理；客户端用于刷新批量放入消息。</summary>
     partial void UpdateProjectSpecific(float deltaTime);
 
-    /// <remarks>
-    /// 只有服务端是数量的权威方，需要把变化发给客户端；客户端的本地预测值和
-    /// 服务端下发的事件值都不需要回发。
-    /// </remarks>
+    /// <summary>更新计数并唤醒组件，让数量变化在帧末同步。</summary>
     private void SetItemCount(int value)
     {
         if (value == itemCount) { return; }
@@ -243,7 +261,26 @@ public partial class ConditionStorage(Item item, ContentXElement element) : Item
         Activate();
     }
 
-    /// <summary>客户端成功放入一个物品后的平台钩子；空箱时的前 7 个代表物品也必须上报。</summary>
+    /// <summary>更新堆叠物品的类型、品质与磨损度；元数据变化时保持组件活跃以便同步。</summary>
+    internal void SetStackMetadata(ItemPrefab? prefab, int quality, float condition)
+    {
+        Identifier oldIdentifier = itemType?.Identifier ?? Identifier.Empty;
+        Identifier newIdentifier = prefab?.Identifier ?? Identifier.Empty;
+        bool changed = !oldIdentifier.Equals(newIdentifier) ||
+                       QualityStacked != quality ||
+                       !ConditionStacked.Equals(condition);
+
+        itemType = prefab;
+        QualityStacked = quality;
+        ConditionStacked = condition;
+
+        if (changed) { Activate(); }
+    }
+
+    /// <summary>空箱清空堆叠元数据，下一次放入可以重新决定物品类型。</summary>
+    internal void ClearStackMetadata() => SetStackMetadata(null, 0, float.NaN);
+
+    /// <summary>客户端成功放入一个物品后的平台钩子；槽位里的代表物品也必须上报。</summary>
     partial void OnItemPut(Item item);
 
     /// <summary>客户端玩家真实取走或箱间转移一个物品后调用。</summary>

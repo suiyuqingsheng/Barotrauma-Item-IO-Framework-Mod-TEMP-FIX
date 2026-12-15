@@ -25,7 +25,6 @@
     <Compile Include="..\ClientProject\ClientSource\Patches\InventoryClaimClientPatches.cs" Link="Production\InventoryClaimClientPatches.cs" />
     <Compile Include="..\ServerProject\ServerSource\ConditionStorageServer.cs" Link="Production\ConditionStorageServer.cs" />
     <Compile Include="..\ServerProject\ServerSource\ConditionStorageServerBatch.cs" Link="Production\ConditionStorageServerBatch.cs" />
-    <Compile Include="..\ServerProject\ServerSource\Hooks\ConditionStorageMidRoundSync.cs" Link="Production\ConditionStorageMidRoundSync.cs" />
     <Compile Include="..\ServerProject\ServerSource\Patches\InventoryClaimPatches.cs" Link="Production\InventoryClaimPatches.cs" />
     <Compile Include="..\ServerProject\ServerSource\ConditionStorageNetworkServer.cs" Link="Production\ConditionStorageNetworkServer.cs" />
   </ItemGroup>

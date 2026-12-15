@@ -75,8 +75,7 @@ internal static class FabricatorPatches
             {
                 if (item.OwnInventory == null) { continue; }
 
-                ConditionStorage? storage = ConditionStorage.GetFromInventory(item.OwnInventory);
-                if (storage?.GetStackedItem() is not { } stackedItem) { continue; }
+                if (ConditionStorage.GetFromItem(item)?.GetStackedItem() is not { } stackedItem) { continue; }
 
                 if (missingCounts.Keys.Any(requiredItem => requiredItem.MatchesItem(stackedItem))) { return true; }
             }

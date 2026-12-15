@@ -96,6 +96,7 @@ internal static class ItemContainerPatches
         Character? character = Character.Controlled;
         if (character == null) { return; }
 
+        // 只转入已装物品的箱子，空箱不参与候选
         List<ConditionStorage> boxes = ConditionStoragePush.CollectBoxes(target.Inventory);
         if (boxes.Count == 0) { return; }
 
@@ -120,7 +121,8 @@ internal static class ItemContainerPatches
     {
         if (handInventory == null) { return; }
 
-        foreach (Item item in handInventory.AllItemsMod)
+        // 直接移动会把物品从手持容器里移走，遍历前先复制一份
+        foreach (Item item in handInventory.AllItemsMod.ToList())
         {
             ConditionStoragePush.TryTransferIntoAny(item, boxes, character);
         }

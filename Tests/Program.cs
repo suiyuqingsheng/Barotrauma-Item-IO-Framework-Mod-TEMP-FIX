@@ -58,6 +58,7 @@ var tests = new (string Name, Action Run)[]
     ("client suppresses the box inventory claim", ClientSuppressesBoxInventoryClaim),
     ("server still sends the box inventory state", ServerStillSendsBoxInventoryState),
     ("client ignores a server driven put", ClientIgnoresServerDrivenPut),
+    ("client clears metadata when the last representative is taken", ClientClearsMetadataWhenBoxEmptied),
     ("client compresses a local put", ClientCompressesLocalPut),
 
     // 客户端数量文字缓存
@@ -69,6 +70,8 @@ var tests = new (string Name, Action Run)[]
     // 查询与事件边界
     ("missing container lookup is cached", MissingContainerLookupIsCached),
     ("count event clamps invalid saved values", CountEventClampsInvalidSavedValues),
+    ("count events share one dedup key across count changes", CountEventsShareDedupKey),
+    ("slot rejects mismatched conditions like vanilla", SlotRejectsMismatchedConditionLikeVanilla),
     ("store batch processes duplicate ids once", StoreBatchProcessesDuplicateIdsOnce),
     ("take batch processes duplicate ids once", TakeBatchProcessesDuplicateIdsOnce),
     ("store and take operation ids remain independent", StoreAndTakeOperationIdsRemainIndependent),
@@ -85,6 +88,8 @@ var tests = new (string Name, Action Run)[]
 
     // 新箱子、原版先到的物品与满箱
     ("fresh box accepts its first store and locks the item type", FreshBoxAcceptsFirstStore),
+    ("empty box clears its locked item type and accepts a new one", EmptyBoxClearsLockedItemType),
+    ("empty box ignores a stale saved item type", EmptyBoxIgnoresStaleSavedItemType),
     ("fresh box decides its type with the first item of a mixed batch", FreshBoxMixedBatch),
     ("fresh box stores eight items as seven representatives and one count", FreshBoxStoresEight),
     ("items already in the slot are skipped without warning or correction", VanillaFirstItemsAreSkipped),
@@ -109,6 +114,7 @@ var tests = new (string Name, Action Run)[]
     ("server rejects access to the target inventory", ServerRejectsTargetAccess),
     ("server rejects an item the character cannot interact with", ServerRejectsInteractAccess),
     ("server syncs the source inventory when a store is rejected", ServerSyncsSourceInventoryOnRejection),
+    ("skipped store batch does not send target inventory event", SkippedStoreDoesNotSendTargetInventoryEvent),
     ("server rejects a full stack without dropping the item", ServerRejectsFullStack),
     ("server rejects a full target slot without dropping the item", ServerRejectsTargetSlot),
 
@@ -117,6 +123,8 @@ var tests = new (string Name, Action Run)[]
     ("push collection puts empty boxes after filled ones when included", PushCollectsEmptyBoxesLast),
     ("output collection descends into other containers before the container", OutputCollectionDescendsIntoContainers),
     ("push keeps the item in place when the box refuses it", PushKeepsItemWhenBoxRefuses),
+    ("push collects a box held in two slots only once", PushCollectsDuplicateHeldBoxOnce),
+    ("transfer button ignores empty boxes", TransferButtonIgnoresEmptyBox),
     ("push never puts a box inside another box", PushSkipsBoxItems),
     ("push with a user registers the local take from the source box", PushRegistersLocalTakeWhenUserIsPassed),
     ("push without a user does not register a local take", PushWithoutUserDoesNotRegisterLocalTake),
@@ -129,12 +137,13 @@ var tests = new (string Name, Action Run)[]
     ("rejected cross-box store force syncs the source box count", RejectedCrossBoxStoreSyncsSourceCount),
     ("update defers deactivation until the post-update flush", UpdateDefersDeactivationUntilPostUpdate),
     ("absorbed auto-slot put returns false", AbsorbedAutoPutIsRejected),
+    ("swapping a box in the target slot is blocked", SwappingBoxInSlotIsBlocked),
     ("client event read applies state and ignores stale events", ClientEventReadAppliesStateAndIgnoresStale),
-    ("server event write clamps count and quality", ServerEventWriteClampsCountAndQuality),
-    ("mid-round sync resends storage and inventory state", MidRoundSyncResendsStorageState),
+    ("server event write writes live state and clamps count and quality", ServerEventWriteClampsCountAndQuality),
     ("deconstructor prefix pushes products into linked boxes", DeconstructorPrefixPushesIntoLinkedBox),
     ("fabricator overlay highlights boxes containing missing ingredients", FabricatorOverlayHighlightsBox),
     ("merge stacks prefix pushes loose items into boxes", MergeStacksPrefixPushesIntoBox),
+    ("merge stacks prefix ignores empty boxes", MergeStacksPrefixIgnoresEmptyBoxes),
     ("slot tooltip includes the stored count", SlotTooltipIncludesStoredCount)
 };
 
@@ -732,6 +741,7 @@ static void UnchangedCountDoesNotResync()
     SetupServer();
     var storage = CreateStorage();
     storage.currentItemCount = 10;
+    storage.ConditionStacked = float.NaN;
 
     storage.Update(0.0f, new Camera());
     storage.Update(0.0f, new Camera());
@@ -1995,18 +2005,31 @@ static void ClientEventReadAppliesStateAndIgnoresStale()
     Assert.Equal("bolts", storage.ItemIdentifier.Value);
     Assert.Equal(2, storage.QualityStacked);
     Assert.Equal(75.0f, storage.ConditionStacked);
+
+    // 服务端清空元数据后，客户端同样解除物品类型锁定
+    var cleared = new EventMessage()
+        .AddRanged(0)
+        .AddIdentifier(Identifier.Empty)
+        .AddRanged(0)
+        .AddSingle(float.NaN);
+    storage.ClientEventRead(cleared, 20.0f);
+    Assert.Equal(0, storage.currentItemCount);
+    Assert.Null(storage.itemType);
 }
 
 static void ServerEventWriteClampsCountAndQuality()
 {
     SetupServer();
     var storage = CreateStorage();
+
+    // 事件数据在状态变化前创建，写出时必须读取当前值而不是创建时的快照
+    ItemComponent.IEventData data = storage.ServerGetEventData();
+    Assert.True(storage.ValidateEventData(data!));
+
     storage.currentItemCount = 2000;
     storage.QualityStacked = 150;
     storage.ConditionStacked = 42.0f;
-
-    ItemComponent.IEventData data = storage.ServerGetEventData();
-    Assert.True(storage.ValidateEventData(data!));
+    storage.ItemIdentifier = "updated";
 
     var writer = new EventWriter();
     storage.ServerEventWrite(writer, new Client(), data);
@@ -2014,31 +2037,8 @@ static void ServerEventWriteClampsCountAndQuality()
     Assert.Equal(2, writer.RangedValues.Count);
     Assert.Equal((1024, 0, 1024), writer.RangedValues[0]);
     Assert.Equal((100, 0, 100), writer.RangedValues[1]);
-    Assert.Equal("test-item", writer.Identifier.Value);
+    Assert.Equal("updated", writer.Identifier.Value);
     Assert.Equal(42.0f, writer.Single);
-}
-
-static void MidRoundSyncResendsStorageState()
-{
-    SetupServer();
-    var storage = CreateStorage(containerId: 1);
-    storage.currentItemCount = 10;
-    var unrelated = CreateItem(storage, 99, new ItemPrefab("other"));
-    unrelated.Component = null;
-    Item.ItemList.Add(storage.Item);
-    Item.ItemList.Add(unrelated);
-
-    try
-    {
-        ConditionStorageMidRoundSync.OnClientJoinedRound(new Client());
-
-        Assert.Equal(1, storage.SyncEventCount);
-        Assert.Equal(1, storage.itemInventory!.NetworkEventCount);
-    }
-    finally
-    {
-        Item.ItemList.Clear();
-    }
 }
 
 static void DeconstructorPrefixPushesIntoLinkedBox()
@@ -2130,6 +2130,25 @@ static void MergeStacksPrefixPushesIntoBox()
     Assert.True(box.itemInventory.Items.Contains(loose));
 }
 
+static void MergeStacksPrefixIgnoresEmptyBoxes()
+{
+    SetupServer();
+    var box = CreateStorage(containerId: 1);
+
+    var containerInventory = new ItemInventory();
+    var loose = CreateItem(box, 3);
+    containerInventory.Items.Add(loose);
+    loose.ParentInventory = containerInventory;
+    containerInventory.Items.Add(box.Item);
+    box.Item.ParentInventory = containerInventory;
+
+    var itemContainer = new ItemContainer { Inventory = containerInventory };
+    ItemContainerPatches.MergeStacksPatch.Prefix(itemContainer);
+
+    Assert.True(containerInventory.Items.Contains(loose));
+    Assert.False(box.itemInventory!.Items.Contains(loose));
+}
+
 static void SlotTooltipIncludesStoredCount()
 {
     SetupServer();
@@ -2145,6 +2164,204 @@ static void SlotTooltipIncludesStoredCount()
 #endregion
 
 #region 测试辅助
+
+static void EmptyBoxClearsLockedItemType()
+{
+    var (storage, source, target, client) = CreateFreshBoxContext();
+    var first = AddSourceItem(storage, source, client, 2, new ItemPrefab("bolts"));
+
+    ConditionStorageNetworkServer.HandleStoreBatch(new BatchRequest(1, 1, new[] { first.ID }), client);
+    Assert.Equal("bolts", storage.itemType!.Identifier);
+    Assert.Equal(0, storage.currentItemCount);
+    storage.Update(0.0f, new Camera());
+    Assert.Equal(1, storage.SyncEventCount);
+
+    // 取空箱子：槽位和计数都为空，应清掉旧物品类型并补发一次状态事件
+    target.RemoveItem(first);
+    Assert.True(storage.IsStackEmpty);
+    Assert.Null(storage.itemType);
+    storage.Update(0.0f, new Camera());
+    Assert.Equal(2, storage.SyncEventCount);
+
+    var fuel = AddSourceItem(storage, source, client, 3, new ItemPrefab("fuel"));
+    ConditionStorageNetworkServer.HandleStoreBatch(new BatchRequest(2, 1, new[] { fuel.ID }), client);
+
+    Assert.True(target.Items.Contains(fuel));
+    Assert.Equal("fuel", storage.itemType!.Identifier);
+    Assert.Equal(0, Plugin.DebugConsole.Warnings.Count);
+}
+
+static void EmptyBoxIgnoresStaleSavedItemType()
+{
+    var (storage, source, target, client) = CreateFreshBoxContext();
+    storage.itemType = new ItemPrefab("bolts");
+    var fuel = AddSourceItem(storage, source, client, 2, new ItemPrefab("fuel"));
+
+    ConditionStorageNetworkServer.HandleStoreBatch(new BatchRequest(1, 1, new[] { fuel.ID }), client);
+
+    Assert.True(target.Items.Contains(fuel));
+    Assert.Equal("fuel", storage.itemType!.Identifier);
+    Assert.Equal(0, Plugin.DebugConsole.Warnings.Count);
+}
+
+static void SkippedStoreDoesNotSendTargetInventoryEvent()
+{
+    CreateServerContext(out var storage, out var source, out var target, out var item, out var client);
+    Plugin.DebugConsole.Warnings.Clear();
+
+    // 原版路径先把物品放进了槽位，随后计数被填满
+    source.Items.Remove(item);
+    target.Items.Add(item);
+    item.ParentInventory = target;
+    storage.currentItemCount = 1024;
+
+    // 原版路径同时压缩了另一个物品
+    var absorbed = CreateItem(storage, 50);
+    ConditionStorageAbsorbedItems.Mark(absorbed, storage);
+    absorbed.IsInRemoveQueue = true;
+
+    storage.Update(0.0f, new Camera());
+    int syncBefore = storage.SyncEventCount;
+
+    ConditionStorageNetworkServer.HandleStoreBatch(
+        new BatchRequest(1, 1, new[] { item.ID, absorbed.ID }), client);
+
+    // 全部被原版路径处理过：不告警、不重发数量，也不额外发送目标库存事件
+    Assert.Equal(syncBefore, storage.SyncEventCount);
+    Assert.Equal(0, target.NetworkEventCount);
+    Assert.Equal(0, Plugin.DebugConsole.Warnings.Count);
+}
+
+static void ClientClearsMetadataWhenBoxEmptied()
+{
+    SetupClient();
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    var item = CreateItem(storage, 2);
+    inventory.Items.Add(item);
+    item.ParentInventory = inventory;
+    storage.itemType = item.Prefab;
+
+    storage.OnItemTaken(item);
+    inventory.RemoveItem(item);
+
+    Assert.True(storage.IsStackEmpty);
+    Assert.Null(storage.itemType);
+    Assert.Equal(0, storage.currentItemCount);
+}
+
+static void CountEventsShareDedupKey()
+{
+    SetupServer();
+    var storage = CreateStorage();
+    storage.currentItemCount = 1;
+    var first = storage.ServerGetEventData();
+    storage.currentItemCount = 1024;
+    var second = storage.ServerGetEventData();
+
+    Assert.True(first.Equals(second));
+    Assert.True(storage.ValidateEventData(first));
+}
+
+static void SlotRejectsMismatchedConditionLikeVanilla()
+{
+    SetupServer();
+    var storage = CreateStorage();
+    var inventory = storage.itemInventory!;
+    var first = CreateItem(storage, 2);
+    first.Condition = 100.0f;
+    inventory.Items.Add(first);
+    first.ParentInventory = inventory;
+
+    var damaged = CreateItem(storage, 3);
+    damaged.Condition = 50.0f;
+    Assert.False(inventory.CanBePutInSlot(damaged, 0));
+
+    var worn = CreateItem(storage, 4);
+    worn.Condition = 0.0f;
+    Assert.False(inventory.CanBePutInSlot(worn, 0));
+}
+
+static void PushCollectsDuplicateHeldBoxOnce()
+{
+    SetupServer();
+    var box = CreateStorage(containerId: 1);
+    FillPreservedItems(box, 10);
+
+    // 双手持握的箱子同时出现在左右手槽位里
+    var held = new SlotInventory { Slots = new[] { new[] { box.Item }, new[] { box.Item } } };
+    List<ConditionStorage> boxes = ConditionStoragePush.CollectBoxes(held);
+
+    Assert.Equal(1, boxes.Count);
+    Assert.True(ReferenceEquals(box, boxes[0]));
+}
+
+static void TransferButtonIgnoresEmptyBox()
+{
+    SetupServer();
+    var box = CreateStorage(containerId: 1);
+    var containerInventory = new ItemInventory();
+    containerInventory.Items.Add(box.Item);
+    box.Item.ParentInventory = containerInventory;
+    var targetContainer = new ItemContainer { Inventory = containerInventory };
+
+    var heldItem = CreateItem(box, 50);
+    var heldInventory = new ItemInventory();
+    heldInventory.Items.Add(heldItem);
+    heldItem.ParentInventory = heldInventory;
+    var heldContainer = new Item { ID = 60, Prefab = new ItemPrefab("toolbox"), OwnInventory = heldInventory };
+    heldInventory.Owner = heldContainer;
+
+    var character = new Character
+    {
+        Inventory = new CharacterInventory { LeftHandItem = heldContainer }
+    };
+    Character.Controlled = character;
+    try
+    {
+        var method = typeof(ItemContainerPatches).GetMethod("TransferHeldItemsToBoxes",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.True(method is not null);
+        method!.Invoke(null, new object?[] { targetContainer });
+
+        Assert.True(heldInventory.Items.Contains(heldItem));
+        Assert.False(box.itemInventory!.Items.Contains(heldItem));
+    }
+    finally
+    {
+        Character.Controlled = null;
+    }
+}
+
+static void SwappingBoxInSlotIsBlocked()
+{
+    SetupServer();
+    var box = CreateStorage(containerId: 2);
+    FillPreservedItems(box, 20);
+    var outer = new Inventory();
+    outer.Items.Add(box.Item);
+    box.Item.ParentInventory = outer;
+    var dragged = CreateItem(box, 50, new ItemPrefab("other"));
+    var source = new Inventory();
+    source.Items.Add(dragged);
+    dragged.ParentInventory = source;
+
+    bool result = true;
+    Assert.False(InventoryPatches.TrySwappingPatch.Prefix(outer, 0, dragged, ref result));
+    Assert.False(result);
+
+    // 箱子自身库存上的交换同样被拦截
+    result = true;
+    Assert.False(InventoryPatches.TrySwappingPatch.Prefix(box.itemInventory!, 0, dragged, ref result));
+    Assert.False(result);
+
+    var plain = new Inventory();
+    var plainItem = CreateItem(box, 51, new ItemPrefab("other"));
+    plain.Items.Add(plainItem);
+    plainItem.ParentInventory = plain;
+    result = false;
+    Assert.True(InventoryPatches.TrySwappingPatch.Prefix(plain, 0, dragged, ref result));
+}
 
 static void CreateServerContext(out ConditionStorage storage, out Inventory source,
     out ItemInventory target, out Item item, out Client client)

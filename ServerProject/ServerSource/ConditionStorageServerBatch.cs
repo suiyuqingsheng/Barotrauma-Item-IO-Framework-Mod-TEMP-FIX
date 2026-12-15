@@ -1,7 +1,6 @@
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Barotrauma.Networking;
-using Barotrauma.Plugins;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -52,7 +51,7 @@ public partial class ConditionStorage
     }
 
     // 弱引用避免持有断线客户端
-    private readonly ConditionalWeakTable<Client, OperationState> lastOperationIds = [];
+    private readonly ConditionalWeakTable<Client, OperationState> clientStates = [];
 
     private sealed class OperationState
     {
@@ -76,7 +75,7 @@ public partial class ConditionStorage
     internal List<ushort>[] GetClaimBuffer(Client client, int capacity)
     {
         // 状态对象按客户端复用，只有第一次请求或容量变化时才分配
-        OperationState state = lastOperationIds.GetValue(client, static _ => new OperationState());
+        OperationState state = clientStates.GetValue(client, static _ => new OperationState());
         if (state.ClaimBuffer is not { } buffer || buffer.Length != capacity)
         {
             buffer = new List<ushort>[capacity];
@@ -87,7 +86,7 @@ public partial class ConditionStorage
 
     internal void ReleaseClaimBuffer(Client client)
     {
-        if (lastOperationIds.TryGetValue(client, out OperationState? state) && state.ClaimBuffer is { } buffer)
+        if (clientStates.TryGetValue(client, out OperationState? state) && state.ClaimBuffer is { } buffer)
         {
             Array.Clear(buffer);
         }
@@ -146,7 +145,7 @@ public partial class ConditionStorage
 
         // 操作号必须先推进：被拒绝的批次重放时不能再触发一次全量校正
         // 状态对象按客户端复用，只有第一次请求才分配
-        OperationState state = lastOperationIds.GetValue(client, static _ => new OperationState());
+        OperationState state = clientStates.GetValue(client, static _ => new OperationState());
         ref uint lastOperationId = ref kind == BatchKind.Store
             ? ref state.LastStoreOperationId
             : ref state.LastTakeOperationId;
@@ -158,7 +157,7 @@ public partial class ConditionStorage
             SyncItemCount(force: true);
             targetInventory.CreateNetworkEvent();
             // 整批被拒绝时客户端已经把这些物品从来源库存移走了，来源库存同样要回发权威状态
-            SyncRejectedSources(itemIds, targetInventory, forceSourceCountSync: true);
+            SyncRejectedSources(itemIds, targetInventory);
             return false;
         }
 
@@ -171,7 +170,7 @@ public partial class ConditionStorage
     /// 校验并逐个提交物品，最后一次性同步数量、目标库存和相关源库存。
     /// </summary>
     /// <remarks>
-    /// 物品 ID 按客户端放入顺序处理，保证空箱首批请求先填充 7 个代表物品再压缩剩余物品。
+    /// 物品 ID 按客户端放入顺序处理，保证空箱首批请求先填充代表物品再压缩剩余物品。
     /// 原版路径可能先到并把其中一些物品放进了目标槽位，这些物品按跳过处理：
     /// 它们不是拒绝，不告警，也不需要强制校正客户端。
     /// </remarks>
@@ -191,7 +190,7 @@ public partial class ConditionStorage
         // 正常路径上不会出现拒绝，字典只在第一次拒绝时才分配
         Dictionary<StoreItemOutcome, int>? rejections = null;
         List<ushort>? rejectedItemIds = null;
-        List<Inventory> sourceInventories = new(4);
+        List<Inventory> sourceInventories = [];
         HashSet<ushort>? seenItemIds = itemIds.Length > 1 ? [] : null;
         foreach (ushort itemId in itemIds)
         {
@@ -222,7 +221,11 @@ public partial class ConditionStorage
 
         // 被拒绝的物品客户端已经本地压缩过，权威数量必须重新下发才能校正回去。
         SyncItemCount(force: rejections != null);
-        inventory.CreateNetworkEvent();
+        // 全部物品都被原版路径处理过时目标库存没有变化，不需要再多发一次库存事件
+        if (acceptedCount > 0 || rejections != null)
+        {
+            inventory.CreateNetworkEvent();
+        }
         foreach (Inventory sourceInventory in sourceInventories)
         {
             // 箱间转移被拒绝时客户端已经本地预测了来源箱数量，需要强制回发来源箱的权威数量
@@ -243,8 +246,9 @@ public partial class ConditionStorage
 
     /// <summary>校验并移动单个物品；失败时尽量恢复到原库存，否则安全落地。</summary>
     /// <remarks>
-    /// 从未装过物品的箱子还没有物品类型，由第一个被接收的物品决定；
-    /// 之后 <see cref="OnPutItemDone"/> 会把这个类型记在组件上，后续请求只接受同一种物品。
+    /// 空箱还没有物品类型，由第一个被接收的物品决定；
+    /// 之后 <see cref="OnPutItemDone"/> 会把这个类型记在组件上，后续请求只接受同一种物品；
+    /// 箱子取空后类型会被清掉，可以重新由下一次放入决定。
     /// </remarks>
     private StoreItemResult TryServerStoreItem(Client client, Character character, ItemInventory inventory, ushort itemId)
     {
@@ -253,7 +257,11 @@ public partial class ConditionStorage
             return Reject(StoreItemOutcome.ItemMissing);
         }
 
-        ItemPrefab? expectedPrefab = itemType ?? GetStackedItem()?.Prefab;
+        Item? stackedItem = GetStackedItem();
+        // 空箱（槽位为空且计数为 0）不锁定物品类型，即使旧存档还留着过期的 itemType
+        ItemPrefab? expectedPrefab = currentItemCount == 0 && stackedItem == null
+            ? null
+            : itemType ?? stackedItem?.Prefab;
 
         // 物品已经在目标槽位里，说明原版路径先处理了这次放入。
         // 类型不符的仍然要拒绝：强制写入会绕过放入补丁，物品类型可能已经陈旧，
@@ -334,8 +342,8 @@ public partial class ConditionStorage
         return ReferenceEquals(source, targetInventory) ? null : source;
     }
 
-    /// <summary>整批被拒绝时回发客户端已经移走的物品所在的库存。</summary>
-    private static void SyncRejectedSources(ushort[] itemIds, Inventory targetInventory, bool forceSourceCountSync = false)
+    /// <summary>整批被拒绝时回发客户端已经移走的物品所在库存，并强制同步来源箱数量。</summary>
+    private static void SyncRejectedSources(ushort[] itemIds, Inventory targetInventory)
     {
         List<Inventory>? sources = null;
         foreach (ushort itemId in itemIds)
@@ -353,7 +361,7 @@ public partial class ConditionStorage
 
         foreach (Inventory source in sources)
         {
-            if (forceSourceCountSync) { ConditionStorage.GetFromInventory(source)?.SyncItemCount(force: true); }
+            ConditionStorage.GetFromInventory(source)?.SyncItemCount(force: true);
             source.CreateNetworkEvent();
         }
     }

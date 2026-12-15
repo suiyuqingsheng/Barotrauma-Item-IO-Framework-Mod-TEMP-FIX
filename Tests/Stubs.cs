@@ -261,15 +261,27 @@ namespace Barotrauma
         }
 
         public virtual bool CanBePutInSlot(Item item, int slotIndex)
-    {
-        if (RejectPut) { return false; }
+        {
+            if (RejectPut) { return false; }
 
-        // 与原版一致：槽位里已有物品时只接受同原型、同品质、没超堆叠上限的物品
-        if (Items.Count == 0) { return true; }
-        if (Items[0].Prefab.Identifier != item.Prefab.Identifier) { return false; }
-        if (Items[0].Quality != item.Quality) { return false; }
-        return Items.Count + 1 <= item.Prefab.GetMaxStackSize(this);
-    }
+            // 与原版一致：槽位里已有物品时只接受同原型、同品质、同磨损状态且没超堆叠上限的物品
+            if (Items.Count == 0) { return true; }
+            if (item.Condition >= 100.0f)
+            {
+                if (Items.Any(it => it.Condition < 100.0f)) { return false; }
+            }
+            else if (Math.Abs(item.Condition) < 0.01f)
+            {
+                if (Items.Any(it => Math.Abs(it.Condition) >= 0.01f)) { return false; }
+            }
+            else
+            {
+                return false;
+            }
+            if (Items[0].Prefab.Identifier != item.Prefab.Identifier) { return false; }
+            if (Items[0].Quality != item.Quality) { return false; }
+            return Items.Count + 1 <= item.Prefab.GetMaxStackSize(this);
+        }
 
         public virtual bool CanBePutInSlot(ItemPrefab prefab, int slotIndex) => !RejectPut;
 
@@ -561,6 +573,7 @@ namespace Barotrauma.Items.Components
 
         public Item Item { get; }
         public bool IsActive { get; set; }
+        public bool UpdateWhenBroken { get; set; }
 
         public virtual void Update(float deltaTime, Camera cam) { }
 

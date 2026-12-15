@@ -33,9 +33,7 @@ internal struct BatchRequest(uint operationId, ushort containerId, ushort[] item
 
     public ushort ContainerId = containerId;
 
-    // 放入请求里还包含空箱时首先填充的代表物品。
-    // 原版的网络序列化直接支持数组：写出的是"数量 + 逐个 ID"，与旧版使用的不可变数组线格式完全相同，
-    // 新旧版本可以互通；同时省掉了发送前的包装和接收后的拷贝。
+    // 原版网络序列化直接支持数组，写出的是“数量 + 逐个 ID”，与旧版不可变数组线格式一致，可互通。
     [NetworkSerialize(ArrayMaxSize = MaxBatchSize)]
     public ushort[] ItemIds = itemIds;
 }

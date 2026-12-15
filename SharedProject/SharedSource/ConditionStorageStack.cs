@@ -121,7 +121,7 @@ public partial class ConditionStorage
     /// </summary>
     /// <remarks>
     /// 客户端立即压缩以保持连续放入能力；服务端只压缩自己的权威库存。
-    /// 空箱首次放入时，前 7 个代表物品也需要进入批量消息，否则服务端会误判数量。
+    /// 空箱首次放入时，槽位里的代表物品也需要进入批量消息，否则服务端会误判数量。
     /// </remarks>
     public void OnPutItemDone(Item? putItem = null, bool trackForNetwork = false)
     {
@@ -134,9 +134,7 @@ public partial class ConditionStorage
         if (slotItems.Count == 0) { return; }
 
         Item stackedItem = slotItems[0];
-        QualityStacked = stackedItem.Quality;
-        ConditionStacked = stackedItem.Condition;
-        itemType = stackedItem.Prefab;
+        SetStackMetadata(stackedItem.Prefab, stackedItem.Quality, stackedItem.Condition);
 
         if (IsStackFull) { return; }
 
@@ -179,6 +177,13 @@ public partial class ConditionStorage
         if (itemType is not { } prefab) { return; }
 
         IReadOnlyList<Item> slotItems = GetSlotItems();
+        if (slotItems.Count == 0 && currentItemCount == 0)
+        {
+            // 箱子已经彻底取空：清掉物品类型等元数据，下一次放入可以由新物品重新决定
+            ClearStackMetadata();
+            return;
+        }
+
         if (!TryResolveStackContext(prefab, out ItemInventory? inventory, out int preserveCount)) { return; }
 
         int newCount = ConditionStorageState.PlanTake(currentItemCount, slotItems.Count, preserveCount);

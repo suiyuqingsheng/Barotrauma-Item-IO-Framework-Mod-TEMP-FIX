@@ -28,7 +28,7 @@ internal static class InventoryPatches
     [HarmonyPatch]
     internal static class PutItemPatch
     {
-        // 客户端正在把物品放入存储箱槽位的物品；源箱子移除补丁据此跳过“本地取出”标记
+        // 客户端正在把物品放入存储箱槽位的物品；丢弃补丁据此只做本地预测，不上报取出请求
         private static readonly HashSet<Item> placingIntoStorage = new();
 
         private static MethodBase TargetMethod() =>
@@ -100,9 +100,7 @@ internal static class InventoryPatches
 
             if (!shouldHandle) { return true; }
 
-            storage.QualityStacked = item.Quality;
-            storage.ConditionStacked = item.Condition;
-            storage.itemType = item.Prefab;
+            storage.SetStackMetadata(item.Prefab, item.Quality, item.Condition);
             __state = storage;
             return true;
         }
@@ -129,15 +127,7 @@ internal static class InventoryPatches
                 ]);
 
         /// <summary>已压缩物品只能等待删除队列处理，不能再次进入任何服务端库存。</summary>
-        public static bool Prefix(Item item, ref bool __result)
-        {
-            if (!ConditionStorageAbsorbedItems.CanPutOnServer(item))
-            {
-                __result = false;
-                return false;
-            }
-            return true;
-        }
+        public static bool Prefix(Item item, ref bool __result) => RejectAbsorbedItem(item, ref __result);
     }
 
     /// <summary>在基类库存写入入口提前拒绝服务端已压缩物品（自动选槽重载）。</summary>
@@ -156,15 +146,7 @@ internal static class InventoryPatches
                 ]);
 
         /// <summary>已压缩物品只能等待删除队列处理，不能再次进入任何服务端库存。</summary>
-        public static bool Prefix(Item item, ref bool __result)
-        {
-            if (!ConditionStorageAbsorbedItems.CanPutOnServer(item))
-            {
-                __result = false;
-                return false;
-            }
-            return true;
-        }
+        public static bool Prefix(Item item, ref bool __result) => RejectAbsorbedItem(item, ref __result);
     }
 
     /// <summary>计数已满的存储槽位在原版的槽位检查里直接拒绝放入。</summary>
@@ -180,8 +162,8 @@ internal static class InventoryPatches
 
         /// <summary>槽位被存满后，原版的拖放高亮、AI 和其他原版路径都会在这里得到"放不下"。</summary>
         /// <remarks>
-        /// 槽位里只保留 7 个代表物品，离原版的堆叠上限还差 1 个。不拦的话原版会让玩家再拖进来一个，
-        /// 客户端先显示放入成功，随后被服务端拒绝，物品掉到地上。
+        /// 槽位按保留数量预留代表物品，原版槽位检查通常还会多放行 1 个。
+        /// 不拦的话客户端先显示放入成功，随后被服务端拒绝，物品掉到地上。
         /// </remarks>
         public static bool Prefix(ItemInventory __instance, int i, ref bool __result)
         {
@@ -278,16 +260,36 @@ internal static class InventoryPatches
             AccessTools.Method(typeof(Inventory), "TrySwapping",
                 [typeof(int), typeof(Item), typeof(Character), typeof(bool), typeof(bool), typeof(bool)]);
 
-        /// <summary>存储槽位只允许放入或取出，不允许通过交换绕过压缩规则。</summary>
-        public static bool Prefix(Inventory __instance, Item? item, ref bool __result)
+        /// <summary>存储槽位只允许放入或取出；目标槽位里是存储箱时同样禁止把它换走。</summary>
+        public static bool Prefix(Inventory __instance, int index, Item? item, ref bool __result)
         {
             if (ConditionStorage.GetFromInventory(__instance) != null ||
-                (item != null && item.ParentInventory != null && ConditionStorage.GetFromInventory(item.ParentInventory) != null))
+                (item != null && item.ParentInventory != null && ConditionStorage.GetFromInventory(item.ParentInventory) != null) ||
+                SlotContainsStorageBox(__instance, index))
             {
                 __result = false;
                 return false;
             }
             return true;
         }
+    }
+
+    /// <summary>目标槽位里是否有带 <see cref="ConditionStorage"/> 的物品箱。</summary>
+    private static bool SlotContainsStorageBox(Inventory inventory, int index)
+    {
+        foreach (Item item in inventory.GetItemsAt(index))
+        {
+            if (ConditionStorage.GetFromItem(item) != null) { return true; }
+        }
+        return false;
+    }
+
+    /// <summary>服务端已压缩的物品不能重放回库存；拒绝时同步设置方法返回值。</summary>
+    private static bool RejectAbsorbedItem(Item item, ref bool __result)
+    {
+        if (ConditionStorageAbsorbedItems.CanPutOnServer(item)) { return true; }
+
+        __result = false;
+        return false;
     }
 }

@@ -90,7 +90,7 @@ internal static class InventorySlotHooks
     {
         if (inventory == null || item == null) { return; }
 
-        ConditionStorage? storage = item.GetComponent<ConditionStorage>();
+        ConditionStorage? storage = ConditionStorage.GetFromItem(item);
         if (storage == null || (!storage.showIcon && !storage.showCount))
         {
             return;
@@ -128,7 +128,7 @@ internal static class InventorySlotHooks
     {
         if (item == null) { return; }
 
-        ConditionStorage? storage = item.GetComponent<ConditionStorage>();
+        ConditionStorage? storage = ConditionStorage.GetFromItem(item);
         if (storage == null) { return; }
 
         LocalizedString countText = TextManager.GetFormatted(stackedCountTextKey,

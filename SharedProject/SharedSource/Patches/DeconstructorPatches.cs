@@ -32,8 +32,7 @@ internal static class DeconstructorPatches
             ItemContainer? outputContainer = __instance.OutputContainer;
             if (outputContainer?.Inventory == null || outputContainer.Inventory.IsEmpty()) { return; }
 
-            // 空的物品箱也要作为候选：已装物品的箱子由 CollectBoxes 排在前面，
-            // 装不下的产物再尝试空箱，与参考实现一致。
+            // 只推入已装物品的箱子，空箱不参与候选
             List<ConditionStorage> boxes = [];
             foreach (MapEntity linkedTo in __instance.Item.linkedTo)
             {
@@ -43,7 +42,7 @@ internal static class DeconstructorPatches
                 ItemContainer? itemContainer = linkedItem.GetComponent<ItemContainer>();
                 if (itemContainer == null) { continue; }
 
-                boxes.AddRange(ConditionStoragePush.CollectBoxes(itemContainer.Inventory, includeEmpty: true));
+                boxes.AddRange(ConditionStoragePush.CollectBoxes(itemContainer.Inventory));
             }
             if (boxes.Count == 0) { return; }
 

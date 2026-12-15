@@ -8,14 +8,18 @@ namespace ItemIOFramework;
 public partial class ConditionStorage
 {
     /// <summary>
-    /// 数量状态事件的数据；只带数量，用来让服务端按数量值去重。
+    /// 服务端数量事件的数据；不携带任何字段，作为同一存储组件的固定去重键。
     /// </summary>
     /// <remarks>
-    /// 写出事件时写的是当前值而不是这里的快照，所以原型、品质和磨损度不需要放进快照。
+    /// 服务端的事件去重和局内 <c>uniqueEvents</c> 都按事件数据比较：
+    /// 数据固定不变时，未发送的重复事件会合并，局内每个组件只保留一条唯一样本，
+    /// 不会随着数量值增加而在 <c>uniqueEvents</c> 里永久堆积。
+    /// 写出事件时读取的是当前值，所以中途加入的客户端重放这条样本事件就能拿到最新状态，
+    /// 不需要在客户端加入回合时额外创建事件广播给所有玩家。
     /// </remarks>
-    private readonly record struct EventData(int ItemCount) : ItemComponent.IEventData;
+    private readonly record struct EventData : ItemComponent.IEventData;
 
-    public override IEventData ServerGetEventData() => new EventData(currentItemCount);
+    public override IEventData ServerGetEventData() => new EventData();
 
     public override bool ValidateEventData(NetEntityEvent.IData data)
         => TryExtractEventData<EventData>(data, out _);
@@ -32,8 +36,8 @@ public partial class ConditionStorage
     /// </summary>
     /// <remarks>
     /// 这里写的是发送时的当前状态，而不是事件创建时的快照。
-    /// 中途加入的客户端只会重放每个数量值的第一条事件（服务端按事件数据去重），
-    /// 写快照会让它们停在一个早已过期的数量上。
+    /// 服务端会合并同一组件的重复事件，中途加入的客户端只重放每个组件唯一的样本事件，
+    /// 写快照会让它们停在一个早已过期的状态上。
     /// </remarks>
     public void ServerEventWrite(IWriteMessage msg, Client client, [AllowNull] NetEntityEvent.IData extraData = null)
     {

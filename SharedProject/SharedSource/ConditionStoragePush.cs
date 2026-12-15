@@ -1,5 +1,4 @@
 using Barotrauma;
-using Barotrauma.Items.Components;
 using System.Collections.Generic;
 
 namespace ItemIOFramework;
@@ -15,11 +14,12 @@ namespace ItemIOFramework;
 /// </remarks>
 internal static class ConditionStoragePush
 {
-    /// <summary>收集库存里的存储箱子；已装物品的箱子排在空箱前面。</summary>
+    /// <summary>收集库存里的存储箱子；已装物品的箱子排在空箱前面，同一个箱子只收集一次。</summary>
     public static List<ConditionStorage> CollectBoxes(Inventory inventory, bool includeEmpty = false)
     {
         List<ConditionStorage> filledBoxes = [];
-        List<ConditionStorage> emptyBoxes = new(includeEmpty ? 4 : 0);
+        List<ConditionStorage> emptyBoxes = [];
+        HashSet<ConditionStorage> seen = [];
         for (int i = 0; i < inventory.Capacity; i++)
         {
             foreach (Item item in inventory.GetItemsAt(i))
@@ -27,9 +27,9 @@ internal static class ConditionStoragePush
                 if (item.OwnInventory == null) { continue; }
 
                 ConditionStorage? storage = ConditionStorage.GetFromInventory(item.OwnInventory);
-                if (storage == null) { continue; }
+                if (storage == null || !seen.Add(storage)) { continue; }
 
-                if (storage.GetStackedItem() != null)
+                if (!storage.IsStackEmpty)
                 {
                     filledBoxes.Add(storage);
                 }
@@ -128,7 +128,7 @@ internal static class ConditionStoragePush
     /// 把物品写进箱子库存的堆叠槽位。
     /// </summary>
     /// <remarks>
-    /// 客户端必须带上使用者：物品离开来源箱子时要靠它登记本地取出，否则服务端不会递减那个箱子的数量。
+    /// 客户端需要传入使用者，丢弃补丁才会登记本地取出并做数量预测；不传时数量留给服务端校正。
     /// </remarks>
     private static bool TryPush(Item item, ConditionStorage box, Character? user)
     {
@@ -139,6 +139,5 @@ internal static class ConditionStoragePush
             user: user, createNetworkEvent: true);
     }
 
-    private static bool IsBox(Item item) =>
-        item.OwnInventory != null && ConditionStorage.GetFromInventory(item.OwnInventory) != null;
+    private static bool IsBox(Item item) => ConditionStorage.GetFromItem(item) != null;
 }
